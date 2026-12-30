@@ -3,6 +3,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from enterprise_agent.agents.research.schemas import EvidenceCitation, SupportStatus
+from enterprise_agent.semantic_query.schemas import DiagnosisReport, FactResult, QueryResult
 
 
 class ResearchEvidenceBundle(BaseModel):
@@ -36,6 +37,9 @@ class AnalysisRequest(BaseModel):
     objective: str
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     research_evidence: ResearchEvidenceBundle | None = None
+    query_evidence: QueryResult | None = None
+    diagnosis: DiagnosisReport | None = None
+    fact_evidence: FactResult | None = None
 
 
 class AnalysisOutput(BaseModel):

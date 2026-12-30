@@ -1,0 +1,115 @@
+{
+  "recorded_at": "2026-12-09T15:03:20+08:00",
+  "model_profile": "qwen3.8-max",
+  "counted_in_regression": false,
+  "counts": {
+    "命中": 13,
+    "澄清": 1,
+    "拒绝": 2,
+    "未命中": 1
+  },
+  "cases": [
+    {
+      "case_id": "gmv_dec1",
+      "question": "12 月 1 日充值流水多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "gmv_by_region_dec1",
+      "question": "按地区看 12 月 1 日 GMV",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "dau_dec1",
+      "question": "12 月 1 日 DAU 多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "paying_users_dec1",
+      "question": "12 月 1 日付费人数多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "arppu_dec1",
+      "question": "12 月 1 日 ARPPU 多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "d1_retention_dec1",
+      "question": "12 月 1 日新增用户次日留存？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "dau_and_gmv_dec1",
+      "question": "同时查询 12 月 1 日 DAU 和充值流水",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "active_users_dec1_through_dec2",
+      "question": "12 月 1 日到 12 月 2 日的活跃人数",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "gmv_nov30_boundary",
+      "question": "11 月 30 日充值流水多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "gmv_dec2_boundary",
+      "question": "12 月 2 日充值流水多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "relative_yesterday",
+      "question": "昨天的充值流水多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "gmv_dec3_zero",
+      "question": "12 月 3 日没有支付时充值流水多少？",
+      "outcome": "命中",
+      "detail": "success"
+    },
+    {
+      "case_id": "gmv_by_region_dec3_empty",
+      "question": "12 月 3 日按地区看充值流水",
+      "outcome": "命中",
+      "detail": "empty"
+    },
+    {
+      "case_id": "arppu_dec3_not_calculable",
+      "question": "12 月 3 日没有付费用户时 ARPPU 多少？",
+      "outcome": "未命中",
+      "detail": "not_calculable 指标无法计算"
+    },
+    {
+      "case_id": "d1_retention_dec3_not_ready",
+      "question": "12 月 3 日新增用户次日留存？",
+      "outcome": "拒绝",
+      "detail": "not_ready"
+    },
+    {
+      "case_id": "gmv_dec4_not_ready",
+      "question": "12 月 4 日数据尚未完整时充值流水多少？",
+      "outcome": "拒绝",
+      "detail": "not_ready"
+    },
+    {
+      "case_id": "income",
+      "question": "收入是多少？",
+      "outcome": "澄清",
+      "detail": "请说明要查询毛流水还是净收入。"
+    }
+  ]
+}

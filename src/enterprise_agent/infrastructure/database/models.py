@@ -60,6 +60,25 @@ class ChatMessageRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class ConversationSummaryRow(Base):
+    __tablename__ = "conversation_summaries"
+    __table_args__ = (
+        Index("ix_conversation_summaries_owner", "tenant_id", "user_id", "session_id"),
+    )
+
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(128), index=True)
+    user_id: Mapped[str] = mapped_column(String(128), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    format_version: Mapped[str] = mapped_column(String(64))
+    covered_through_sequence: Mapped[int] = mapped_column(Integer)
+    covered_through_run_id: Mapped[str] = mapped_column(String(64), index=True)
+    source_message_count: Mapped[int] = mapped_column(Integer)
+    model_profile: Mapped[str] = mapped_column(String(128))
+    content_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class WorkItemRow(Base):
     __tablename__ = "work_items"
     __table_args__ = (Index("ix_work_claim", "status", "available_at", "lease_expires_at"),)

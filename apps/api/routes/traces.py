@@ -2,7 +2,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from apps.api.dependencies import container, identity
+from apps.api.dependencies import container, identity, require_run_owner
 from enterprise_agent.application.query_trace import query_trace
 from enterprise_agent.contracts.context import IdentityContext
 from enterprise_agent.contracts.traces import (
@@ -16,7 +16,7 @@ from enterprise_agent.infrastructure.repositories.runs import TenantNotFound
 router = APIRouter(prefix="/api/v1", tags=["traces"])
 
 
-@router.get("/runs/{run_id}/trace", response_model=TraceView)
+@router.get("/runs/{run_id}/trace", response_model=TraceView, dependencies=[Depends(require_run_owner)])
 def get_trace(
     run_id: str,
     app=Depends(container),
@@ -45,6 +45,7 @@ def get_traces(
     try:
         return app.traces.list(
             user.tenant_id,
+            user_id=user.user_id,
             q=q,
             status=status,
             name=name,
@@ -61,13 +62,13 @@ def get_traces(
 
 @router.get("/traces/{trace_id}/summary", response_model=TraceSummary)
 def get_summary(trace_id: str, app=Depends(container), user: IdentityContext = Depends(identity)):
-    summary = app.traces.summary(user.tenant_id, trace_id)
+    summary = app.traces.summary(user.tenant_id, trace_id, user_id=user.user_id)
     if summary is None:
         raise HTTPException(status_code=404, detail="trace not found")
     return summary
 
 
-@router.get("/runs/{run_id}/trace/export")
+@router.get("/runs/{run_id}/trace/export", dependencies=[Depends(require_run_owner)])
 def export_trace(run_id: str, app=Depends(container), user: IdentityContext = Depends(identity)):
     try:
         view = query_trace(app.runs, app.traces, user.tenant_id, run_id)

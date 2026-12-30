@@ -200,7 +200,7 @@ def _task_phase(task: TaskSpec) -> str:
         return task.task_key
     # Built-in roles have a stable phase even when replaying legacy plans that
     # did not persist task_key. Custom roles fall back to normalized text.
-    if task.agent_role in {"research", "analysis"}:
+    if task.agent_role in {"research", "analysis", "data_query"}:
         return task.agent_role
     return _normalize(task.task_description)
 

@@ -10,6 +10,7 @@ import {
   CircleDot,
   Clock3,
   FileText,
+  Gauge,
   ListFilter,
   LoaderCircle,
   MessageCircle,
@@ -24,6 +25,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  type Account,
   addRunInput,
   cancelRun,
   createRun,
@@ -38,7 +40,7 @@ import {
   streamRunEvents,
 } from "./api";
 import { ErrorState, Loading } from "./components";
-import { dateTime, runLabels } from "./trace";
+import { conversationContext, dateTime, formatTokenCount, historyBudgetRatio, runLabels } from "./trace";
 import { navigate } from "./navigation";
 import type {
   Artifact,
@@ -52,15 +54,15 @@ import type {
 const activeStatuses: RunStatus[] = ["PENDING", "RUNNING", "WAITING_INPUT"];
 
 export function SessionsPage({
-  tenant,
+  account,
   params,
 }: {
-  tenant: string;
+  account: Account;
   params: URLSearchParams;
 }) {
   const query = useQuery({
-    queryKey: ["sessions", tenant],
-    queryFn: ({ signal }) => getSessions(tenant, signal),
+    queryKey: ["sessions", account],
+    queryFn: ({ signal }) => getSessions(account, signal),
     refetchInterval: 10000,
   });
   const sessions = query.data?.items || [];
@@ -172,16 +174,16 @@ function HistoryNote() {
 }
 
 export function RunsPage({
-  tenant,
+  account,
   params,
 }: {
-  tenant: string;
+  account: Account;
   params: URLSearchParams;
 }) {
   const [live, setLive] = useState(true);
   const query = useQuery({
-    queryKey: ["runs", tenant, params.get("q"), params.get("status")],
-    queryFn: ({ signal }) => getRuns(params, tenant, signal),
+    queryKey: ["runs", account, params.get("q"), params.get("status")],
+    queryFn: ({ signal }) => getRuns(params, account, signal),
     refetchInterval: live ? 5000 : false,
   });
   const rows = query.data?.items || [];
@@ -346,9 +348,9 @@ function RunRow({ row }: { row: RunView }) {
   );
 }
 
-export function NewRunPage({ tenant }: { tenant: string }) {
+export function NewRunPage({ account }: { account: Account }) {
   const queryClient = useQueryClient();
-  const models = useModelOptions(tenant);
+  const models = useModelOptions(account);
   const [input, setInput] = useState("");
   const [modelProfile, setModelProfile] = useState(() => storedModelProfile());
   const [reasoningEffort, setReasoningEffort] = useState(() => storedReasoningEffort());
@@ -363,7 +365,7 @@ export function NewRunPage({ tenant }: { tenant: string }) {
     setSubmitting(true);
     setError("");
     try {
-      const result = await createRun(tenant, {
+      const result = await createRun(account, {
         input: input.trim(),
         requested_role: role.trim() || undefined,
         constraints: constraints.trim() ? { instruction: constraints.trim() } : undefined,
@@ -374,7 +376,7 @@ export function NewRunPage({ tenant }: { tenant: string }) {
           models.data?.items,
         ),
       });
-      await queryClient.invalidateQueries({ queryKey: ["sessions", tenant] });
+      await queryClient.invalidateQueries({ queryKey: ["sessions", account] });
       navigate({
         view: "run",
         run_id: result.run_id,
@@ -460,23 +462,24 @@ export function NewRunPage({ tenant }: { tenant: string }) {
 }
 
 export function RunDetailPage({
-  tenant,
+  account,
   runId,
   sessionId,
 }: {
-  tenant: string;
+  account: Account;
   runId: string;
   sessionId?: string;
 }) {
   const queryClient = useQueryClient();
   const [events, setEvents] = useState<RunEvent[]>([]);
+  const [eventsState, setEventsState] = useState<"loading" | "ready" | "error">("loading");
   const [notice, setNotice] = useState("");
   const [input, setInput] = useState("");
   const [tab, setTab] = useState<"conversation" | "timeline" | "artifacts" | "json">("timeline");
   const [busy, setBusy] = useState("");
   const query = useQuery({
-    queryKey: ["run", tenant, runId],
-    queryFn: ({ signal }) => getRun(runId, tenant, signal),
+    queryKey: ["run", account, runId],
+    queryFn: ({ signal }) => getRun(runId, account, signal),
     refetchInterval: (state) => (state.state.data && activeStatuses.includes(state.state.data.status) ? 2500 : false),
   });
   useEffect(() => {
@@ -486,26 +489,34 @@ export function RunDetailPage({
     if (resolvedSessionId && sessionId !== resolvedSessionId) {
       navigate({ session_id: resolvedSessionId }, true);
     }
-  }, [query.data, runId, sessionId, tenant]);
+  }, [query.data, runId, sessionId, account]);
   const artifacts = useQuery({
-    queryKey: ["artifacts", tenant, runId],
-    queryFn: ({ signal }) => getArtifacts(tenant, runId, signal),
+    queryKey: ["artifacts", account, runId],
+    queryFn: ({ signal }) => getArtifacts(account, runId, signal),
     enabled: tab === "artifacts",
   });
   useEffect(() => {
     const controller = new AbortController();
     setEvents([]);
-    void streamRunEvents(tenant, runId, 0, controller.signal, (event) => {
+    setEventsState("loading");
+    void streamRunEvents(account, runId, 0, controller.signal, (event) => {
       setEvents((current) => current.some((item) => item.sequence === event.sequence) ? current : [...current, event]);
     }).then(() => {
-      if (!controller.signal.aborted) void queryClient.invalidateQueries({ queryKey: ["run", tenant, runId] });
+      if (!controller.signal.aborted) {
+        setEventsState("ready");
+        void queryClient.invalidateQueries({ queryKey: ["run", account, runId] });
+      }
     }).catch((cause: unknown) => {
-      if (!controller.signal.aborted) setNotice(cause instanceof Error ? cause.message : "实时事件流暂时不可用，将继续自动刷新。");
+      if (!controller.signal.aborted) {
+        setEventsState("error");
+        setNotice(cause instanceof Error ? cause.message : "实时事件流暂时不可用，将继续自动刷新。");
+      }
     });
     return () => controller.abort();
-  }, [queryClient, runId, tenant]);
+  }, [queryClient, runId, account]);
   const row = query.data;
   const sortedEvents = useMemo(() => [...events].sort((a, b) => a.sequence - b.sequence), [events]);
+  const historyContext = useMemo(() => conversationContext(sortedEvents), [sortedEvents]);
   async function action(name: string, callback: () => Promise<unknown>) {
     setBusy(name);
     setNotice("");
@@ -524,12 +535,12 @@ export function RunDetailPage({
     if (!input.trim()) return;
     const targetSessionId = sessionId || row?.session_id;
     await action("input", async () => {
-      await addRunInput(tenant, runId, input.trim());
-      await resumeRun(tenant, runId);
+      await addRunInput(account, runId, input.trim());
+      await resumeRun(account, runId);
       if (targetSessionId) {
-        await queryClient.invalidateQueries({ queryKey: ["session", tenant, targetSessionId] });
+        await queryClient.invalidateQueries({ queryKey: ["session", account, targetSessionId] });
       }
-      await queryClient.invalidateQueries({ queryKey: ["sessions", tenant] });
+      await queryClient.invalidateQueries({ queryKey: ["sessions", account] });
       setInput("");
     });
   }
@@ -552,7 +563,7 @@ export function RunDetailPage({
             <div className="heading-actions">
               <RunStatusPill value={row.status} />
               {activeStatuses.includes(row.status) && (
-                <button className="button danger-button" disabled={Boolean(busy)} onClick={() => void action("cancel", () => cancelRun(tenant, runId))}>
+                <button className="button danger-button" disabled={Boolean(busy)} onClick={() => void action("cancel", () => cancelRun(account, runId))}>
                   <PauseCircle size={14} />
                   {busy === "cancel" ? "取消中…" : "取消运行"}
                 </button>
@@ -585,18 +596,19 @@ export function RunDetailPage({
                 <button className={tab === "artifacts" ? "active" : ""} onClick={() => setTab("artifacts")} role="tab" aria-selected={tab === "artifacts"}>Artifacts</button>
                 <button className={tab === "json" ? "active" : ""} onClick={() => setTab("json")} role="tab" aria-selected={tab === "json"}>Raw JSON</button>
               </div>
-              {tab === "conversation" && <ConversationPanel tenant={tenant} sessionId={sessionId || runId} />}
+              {tab === "conversation" && <ConversationPanel account={account} sessionId={sessionId || runId} />}
               {tab === "timeline" && <EventTimeline events={sortedEvents} />}
-              {tab === "artifacts" && <ArtifactList state={artifacts} tenant={tenant} runId={runId} />}
+              {tab === "artifacts" && <ArtifactList state={artifacts} account={account} runId={runId} />}
               {tab === "json" && <pre className="raw-json">{JSON.stringify(row, null, 2)}</pre>}
             </section>
             <aside className="run-context" aria-label="Run 上下文">
+              <HistoryBudgetCard context={historyContext} state={eventsState} />
               <div className="context-card">
                 <div className="context-title"><span>执行上下文</span><Bot size={16} /></div>
                 <dl>
                   <div><dt>租户</dt><dd>{row.tenant_id}</dd></div>
                   <div><dt>Run ID</dt><dd className="mono">{row.run_id}</dd></div>
-                  <div><dt>Budget</dt><dd>{Object.keys(row.budget).length ? JSON.stringify(row.budget) : "未设置"}</dd></div>
+                  <div><dt>运行预算</dt><dd>{Object.keys(row.budget).length ? JSON.stringify(row.budget) : "未设置"}</dd></div>
                 </dl>
               </div>
               <div className="context-card">
@@ -613,12 +625,12 @@ export function RunDetailPage({
   );
 }
 
-function ConversationPanel({ tenant, sessionId }: { tenant: string; sessionId: string }) {
+function ConversationPanel({ account, sessionId }: { account: Account; sessionId: string }) {
   const queryClient = useQueryClient();
-  const models = useModelOptions(tenant);
+  const models = useModelOptions(account);
   const query = useQuery({
-    queryKey: ["session", tenant, sessionId],
-    queryFn: ({ signal }) => getSession(tenant, sessionId, signal),
+    queryKey: ["session", account, sessionId],
+    queryFn: ({ signal }) => getSession(account, sessionId, signal),
     refetchInterval: 3000,
   });
   const session = query.data;
@@ -635,7 +647,7 @@ function ConversationPanel({ tenant, sessionId }: { tenant: string; sessionId: s
     setError("");
     const message = input.trim();
     try {
-      const result = await createRun(tenant, {
+      const result = await createRun(account, {
         input: message,
         message,
         session_id: session.session_id,
@@ -646,7 +658,7 @@ function ConversationPanel({ tenant, sessionId }: { tenant: string; sessionId: s
           models.data?.items,
         ),
       });
-      await queryClient.invalidateQueries({ queryKey: ["sessions", tenant] });
+      await queryClient.invalidateQueries({ queryKey: ["sessions", account] });
       navigate({ view: "run", run_id: result.run_id, session_id: result.session_id });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "继续对话失败。");
@@ -762,10 +774,10 @@ function reasoningEffortLabel(value: ReasoningEffort | null): string {
   return value ? reasoningEffortLabels[value] || value : "自动";
 }
 
-function useModelOptions(tenant: string) {
+function useModelOptions(account: Account) {
   return useQuery({
-    queryKey: ["models", tenant],
-    queryFn: ({ signal }) => getModels(tenant, signal),
+    queryKey: ["models", account],
+    queryFn: ({ signal }) => getModels(account, signal),
     staleTime: 60000,
   });
 }
@@ -864,6 +876,67 @@ function ModelSelector({
   );
 }
 
+function HistoryBudgetCard({
+  context,
+  state,
+}: {
+  context: ReturnType<typeof conversationContext>;
+  state: "loading" | "ready" | "error";
+}) {
+  const ratio = context ? historyBudgetRatio(context) : 0;
+  const tight = Boolean(context && (context.truncated || context.dropped_message_count > 0 || ratio >= 1));
+  return (
+    <div className="context-card history-budget">
+      <div className="context-title"><span>历史预算</span><Gauge size={16} /></div>
+      {!context ? (
+        <p className="budget-empty">
+          {state === "loading"
+            ? "正在读取本次执行的历史预算…"
+            : state === "error"
+              ? "实时事件暂时不可用，历史预算未能加载。"
+              : "本次执行未记录历史预算。"}
+        </p>
+      ) : (
+        <>
+          <div className="budget-meter">
+            <div className="budget-meter-label">
+              <span>已选历史</span>
+              <strong>
+                {formatTokenCount(context.selected_history_tokens)} / {formatTokenCount(context.history_budget)}
+              </strong>
+            </div>
+            <div
+              className={`budget-meter-track${tight ? " warning" : ""}`}
+              role="meter"
+              aria-label="已选历史占历史预算的比例"
+              aria-valuemin={0}
+              aria-valuemax={Math.max(context.history_budget, 1)}
+              aria-valuenow={Math.min(context.selected_history_tokens, Math.max(context.history_budget, 1))}
+            >
+              <span style={{ width: `${context.selected_history_tokens > 0 ? Math.max(ratio * 100, 2) : 0}%` }} />
+            </div>
+            <p className="budget-caption">
+              窗口 {formatTokenCount(context.context_size)} · 输出预留 {formatTokenCount(context.output_reserve)} · 安全余量 {formatTokenCount(context.safety_margin)}
+            </p>
+          </div>
+          <dl>
+            <div><dt>预估输入</dt><dd>{formatTokenCount(context.estimated_input_tokens)}</dd></div>
+            <div><dt>当前消息</dt><dd>{formatTokenCount(context.current_message_tokens)}</dd></div>
+            <div><dt>纳入消息</dt><dd>{context.included_message_count} / {context.candidate_message_count}</dd></div>
+            <div><dt>已丢弃</dt><dd className={context.dropped_message_count > 0 ? "warning" : undefined}>{context.dropped_message_count}</dd></div>
+            <div><dt>已忽略</dt><dd>{context.ignored_message_count}</dd></div>
+            <div><dt>滚动摘要</dt><dd>{context.summary_version == null ? "无" : `v${context.summary_version}`}</dd></div>
+            <div><dt>摘要占用</dt><dd>{formatTokenCount(context.summary_tokens)}</dd></div>
+            <div><dt>原始历史预算</dt><dd>{formatTokenCount(context.raw_history_budget)}</dd></div>
+          </dl>
+          {context.truncated && <p className="budget-alert">历史消息已按预算裁剪。</p>}
+          {context.candidate_limit_reached && <p className="budget-alert">候选消息已达到读取上限，更早的消息未参与本次选择。</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
 function EventTimeline({ events }: { events: RunEvent[] }) {
   if (!events.length) {
     return <div className="timeline-empty"><LoaderCircle size={22} className="spin" /><p>等待 Worker 发回执行事件…</p></div>;
@@ -879,12 +952,12 @@ function EventIcon({ type }: { type: string }) {
   return <Activity size={14} />;
 }
 
-function ArtifactList({ state, tenant, runId }: { state: ReturnType<typeof useQuery<{ artifacts: Artifact[] }>>; tenant: string; runId: string }) {
+function ArtifactList({ state, account, runId }: { state: ReturnType<typeof useQuery<{ artifacts: Artifact[] }>>; account: Account; runId: string }) {
   if (state.isPending) return <Loading />;
   if (state.isError) return <ErrorState error={state.error} retry={() => void state.refetch()} />;
   const rows = state.data?.artifacts || [];
   if (!rows.length) return <div className="timeline-empty"><FileText size={24} /><p>这个 Run 还没有生成文件。</p></div>;
-  return <div className="artifact-list">{rows.map((artifact) => <div className="artifact-row" key={artifact.artifact_id}><span className="artifact-icon"><FileText size={17} /></span><span><strong>{artifact.name}</strong><small>{artifact.media_type} · {formatBytes(artifact.size_bytes)} · {dateTime(artifact.created_at)}</small></span><button className="icon-button bordered" aria-label={`下载 ${artifact.name}`} onClick={() => void downloadArtifact(tenant, runId, artifact.artifact_id, artifact.name)}><ArrowDownToLine size={15} /></button></div>)}</div>;
+  return <div className="artifact-list">{rows.map((artifact) => <div className="artifact-row" key={artifact.artifact_id}><span className="artifact-icon"><FileText size={17} /></span><span><strong>{artifact.name}</strong><small>{artifact.media_type} · {formatBytes(artifact.size_bytes)} · {dateTime(artifact.created_at)}</small></span><button className="icon-button bordered" aria-label={`下载 ${artifact.name}`} onClick={() => void downloadArtifact(account, runId, artifact.artifact_id, artifact.name)}><ArrowDownToLine size={15} /></button></div>)}</div>;
 }
 
 function RunStatusPill({ value }: { value: RunStatus }) {

@@ -68,6 +68,7 @@ class Router:
             built_in = {
                 _RESEARCH_ROLE: frozenset({"web_search", "web_fetch", "workspace_read"}),
                 _ANALYSIS_ROLE: frozenset({"analysis", "calculate", "save_report"}),
+                "data_query": frozenset({"data_query"}),
             }
             return sorted(role for role, capabilities in built_in.items() if required <= capabilities)
         return sorted(

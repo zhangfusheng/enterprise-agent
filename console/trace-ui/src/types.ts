@@ -118,6 +118,25 @@ export interface RunEvent {
   created_at: string;
   data: Record<string, Json>;
 }
+export interface ContextObservation {
+  model_profile: string;
+  context_size: number;
+  output_reserve: number;
+  safety_margin: number;
+  current_message_tokens: number;
+  history_budget: number;
+  selected_history_tokens: number;
+  estimated_input_tokens: number;
+  candidate_message_count: number;
+  included_message_count: number;
+  dropped_message_count: number;
+  ignored_message_count: number;
+  truncated: boolean;
+  candidate_limit_reached: boolean;
+  summary_version: number | null;
+  summary_tokens: number;
+  raw_history_budget: number;
+}
 export interface Artifact {
   artifact_id: string;
   run_id: string;

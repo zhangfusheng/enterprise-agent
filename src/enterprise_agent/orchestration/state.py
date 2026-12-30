@@ -17,6 +17,7 @@ class OrchestrationState(TypedDict):
     run_id: str
     tenant_id: str
     user_id: str
+    current_message: NotRequired[str]
     input_text: str
     inputs: NotRequired[list[dict[str, Any]]]
     constraints: NotRequired[dict[str, Any]]

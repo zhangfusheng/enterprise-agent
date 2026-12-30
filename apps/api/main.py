@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from apps.api.dependencies import container
-from apps.api.routes import artifacts, events, models, runs, sessions, traces
+from apps.api.routes import artifacts, events, identity, models, runs, sessions, traces
 from enterprise_agent.bootstrap.container import shutdown_container
 from enterprise_agent.bootstrap.settings import Settings, load_local_env
 from enterprise_agent.infrastructure.observability.logging import configure_logging
@@ -19,6 +19,7 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="enterprise-agent", version="0.1.0", lifespan=_lifespan)
+app.include_router(identity.router)
 app.include_router(runs.router)
 app.include_router(models.router)
 app.include_router(sessions.router)

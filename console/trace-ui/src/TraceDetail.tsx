@@ -18,7 +18,7 @@ import {
   Search,
 } from "lucide-react";
 import { navigate } from "./navigation";
-import { exportTrace, getTrace } from "./api";
+import { type Account, exportTrace, getTrace } from "./api";
 import {
   CopyButton,
   ErrorState,
@@ -41,19 +41,19 @@ import type { Json, Span } from "./types";
 
 export function TraceDetail({
   runId,
-  tenant,
+  account,
   params,
 }: {
   runId: string;
-  tenant: string;
+  account: Account;
   params: URLSearchParams;
 }) {
   const [live, setLive] = useState(true);
   const [notice, setNotice] = useState("");
   const [exporting, setExporting] = useState(false);
   const query = useQuery({
-    queryKey: ["trace", tenant, runId],
-    queryFn: ({ signal }) => getTrace(runId, tenant, signal),
+    queryKey: ["trace", account, runId],
+    queryFn: ({ signal }) => getTrace(runId, account, signal),
     refetchOnWindowFocus: live,
     refetchInterval: (state) =>
       live && isLive(state.state.data) ? 2000 : false,
@@ -72,7 +72,7 @@ export function TraceDetail({
   async function download() {
     setExporting(true);
     try {
-      await exportTrace(runId, tenant);
+      await exportTrace(runId, account);
       setNotice("已导出当前 Run 的全部 Trace（保留脱敏与截断）。");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "导出失败");

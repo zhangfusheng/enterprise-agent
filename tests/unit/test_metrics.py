@@ -6,12 +6,15 @@ from enterprise_agent.governance.authorization import AuthorizationPolicy, RoleP
 from enterprise_agent.governance.budgets import BudgetLimits
 from enterprise_agent.infrastructure.observability.metrics import (
     begin_run_metrics,
+    conversation_summary_metrics_snapshot,
     metrics_snapshot,
     quote_cost,
+    record_conversation_summary_update,
     record_fallback,
     record_model_call,
     record_parse_rejection,
     record_retry,
+    reset_conversation_summary_metrics,
     reset_run_metrics,
 )
 from enterprise_agent.orchestration.planning.llm_planner import LLMPlanner
@@ -22,6 +25,33 @@ def test_quote_uses_profile_prices_and_leaves_unknown_cost_unset():
     assert quote_cost(prices, 1_000, 1_000, offline=False) == 0.01
     assert quote_cost({}, 10, 10, offline=True) == 0
     assert quote_cost({}, 10, 10, offline=False) is None
+
+
+def test_conversation_summary_metrics_are_bounded_and_content_free():
+    reset_conversation_summary_metrics()
+    try:
+        record_conversation_summary_update(
+            outcome="updated", failure_reason=None, attempts=1, latency_ms=12
+        )
+        record_conversation_summary_update(
+            outcome="failed",
+            failure_reason="provider-secret-error-text",
+            attempts=2,
+            latency_ms=30,
+        )
+
+        snapshot = conversation_summary_metrics_snapshot()
+    finally:
+        reset_conversation_summary_metrics()
+
+    assert snapshot["updates"] == 2
+    assert snapshot["outcomes"]["updated"] == 1
+    assert snapshot["outcomes"]["failed"] == 1
+    assert snapshot["failure_reasons"]["unexpected"] == 1
+    assert snapshot["attempts"] == 3
+    assert snapshot["latency_ms"] == 42
+    assert snapshot["success_rate"] == 0.5
+    assert "provider-secret-error-text" not in str(snapshot)
 
 
 def test_retry_is_separate_from_model_failures():

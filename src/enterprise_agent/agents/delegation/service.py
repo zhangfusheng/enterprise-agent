@@ -7,6 +7,7 @@ from enterprise_agent.contracts.context import ExecutionContext
 from enterprise_agent.contracts.delegations import DelegationRecord, DelegationStatus
 from enterprise_agent.contracts.results import AgentResult
 from enterprise_agent.governance.delegation import DelegationGuard
+from enterprise_agent.semantic_query.schemas import DiagnosisReport, FactResult, QueryResult
 
 
 class DelegationService:
@@ -23,6 +24,9 @@ class DelegationService:
         agent_count: int,
         *,
         research_evidence: ResearchEvidenceBundle | None = None,
+        query_evidence: QueryResult | None = None,
+        diagnosis: DiagnosisReport | None = None,
+        fact_evidence: FactResult | None = None,
     ) -> AgentResult:
         self.guard.check(parent, "analysis", agent_count)
         delegation_id = f"delegation_{uuid4().hex[:16]}"
@@ -44,6 +48,9 @@ class DelegationService:
                     objective=objective,
                     evidence=evidence,
                     research_evidence=research_evidence,
+                    query_evidence=query_evidence,
+                    diagnosis=diagnosis,
+                    fact_evidence=fact_evidence,
                 ),
                 child,
             )

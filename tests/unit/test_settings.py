@@ -3,7 +3,19 @@ from pathlib import Path
 
 import pytest
 
-from enterprise_agent.bootstrap.settings import get_settings, load_local_env
+from enterprise_agent.bootstrap.settings import Settings, get_settings, load_local_env
+
+
+def test_rolling_summary_requires_an_explicit_model_profile(tmp_path: Path):
+    settings = Settings(
+        environment="development",
+        conversation_summary_enabled=True,
+        conversation_summary_model_profile=" ",
+        artifact_root=tmp_path / "artifacts",
+    )
+
+    with pytest.raises(ValueError, match="CONVERSATION_SUMMARY_MODEL_PROFILE"):
+        settings.validate_startup()
 
 
 def test_load_local_env_publishes_quoted_provider_secret(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

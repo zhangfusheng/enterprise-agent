@@ -3,17 +3,16 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
-from apps.api.dependencies import container, identity
+from apps.api.dependencies import container, identity, require_run_owner
 from enterprise_agent.contracts.context import IdentityContext
 from enterprise_agent.infrastructure.repositories.runs import TenantNotFound
 
-router = APIRouter(prefix="/api/v1/runs", tags=["artifacts"])
+router = APIRouter(prefix="/api/v1/runs", tags=["artifacts"], dependencies=[Depends(require_run_owner)])
 
 
 @router.get("/{run_id}/artifacts")
 def artifacts(run_id: str, app=Depends(container), user: IdentityContext = Depends(identity)):
     try:
-        app.runs.get_run_view(user.tenant_id, run_id)
         return {"artifacts": [item.model_dump(mode="json") for item in app.artifacts.list(user.tenant_id, run_id)]}
     except TenantNotFound as exc:
         raise HTTPException(status_code=404, detail="run not found") from exc

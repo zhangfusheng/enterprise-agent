@@ -9,11 +9,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from enterprise_agent.contracts.artifacts import ArtifactRef
+from enterprise_agent.contracts.conversation import ContextObservation
 from enterprise_agent.contracts.delegations import DelegationRecord
 from enterprise_agent.contracts.events import EventType, RunEvent
 from enterprise_agent.contracts.plans import GlobalPlan
 from enterprise_agent.contracts.runs import RunCreate, RunStatus, RunView
 from enterprise_agent.contracts.sessions import (
+    ConversationMessage,
     SessionMessage,
     SessionMessageRole,
     SessionSummary,
@@ -142,7 +144,8 @@ class RunRepository:
                 conversation.updated_at = now
 
     def create(
-        self, tenant_id: str, user_id: str, request: RunCreate, run_id: str | None = None
+        self, tenant_id: str, user_id: str, request: RunCreate, run_id: str | None = None,
+        *, context_observation: ContextObservation | None = None,
     ) -> str:
         try:
             with self._transaction() as session:
@@ -182,7 +185,11 @@ class RunRepository:
                     now,
                 )
                 self._append_event(
-                    session, created, tenant_id, EventType.RUN_CREATED, "submit", "Run 已创建"
+                    session, created, tenant_id, EventType.RUN_CREATED, "submit", "Run 已创建",
+                    data=(
+                        {"conversation_context": context_observation.model_dump(mode="json")}
+                        if context_observation is not None else None
+                    ),
                 )
                 return created
         except IntegrityError:
@@ -236,9 +243,43 @@ class RunRepository:
     def conversation_context(
         self, tenant_id: str, user_id: str, session_id: str, limit: int = 8
     ) -> str:
+        messages = self.list_conversation_messages(
+            tenant_id,
+            user_id,
+            session_id,
+            limit=limit,
+        )
+        return "\n".join(
+            f"{('用户' if item.role == SessionMessageRole.USER else 'Agent')}：{item.content}"
+            for item in messages
+        )
+
+    def list_conversation_messages(
+        self,
+        tenant_id: str,
+        user_id: str,
+        session_id: str,
+        *,
+        limit: int = 100,
+        before_sequence: int | None = None,
+        after_sequence: int | None = None,
+    ) -> list[ConversationMessage]:
+        """Return the newest candidate messages restored to chronological order."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        if before_sequence is not None and before_sequence < 1:
+            raise ValueError("before_sequence must be positive")
+        if after_sequence is not None and after_sequence < 0:
+            raise ValueError("after_sequence must not be negative")
+        if (
+            before_sequence is not None
+            and after_sequence is not None
+            and before_sequence <= after_sequence
+        ):
+            raise ValueError("before_sequence must be greater than after_sequence")
         with self.session_factory() as session:
             _get_chat_session(session, session_id, tenant_id, user_id)
-            messages = session.scalars(
+            statement = (
                 select(ChatMessageRow)
                 .where(
                     ChatMessageRow.session_id == session_id,
@@ -247,11 +288,95 @@ class RunRepository:
                 )
                 .order_by(ChatMessageRow.sequence.desc())
                 .limit(limit)
-            ).all()
-            return "\n".join(
-                f"{('用户' if item.role == SessionMessageRole.USER else 'Agent')}：{item.content}"
-                for item in reversed(messages)
             )
+            if before_sequence is not None:
+                statement = statement.where(ChatMessageRow.sequence < before_sequence)
+            if after_sequence is not None:
+                statement = statement.where(ChatMessageRow.sequence > after_sequence)
+            messages = session.scalars(statement).all()
+            return [
+                ConversationMessage(
+                    message_id=item.message_id,
+                    sequence=item.sequence,
+                    role=SessionMessageRole(item.role),
+                    content=item.content,
+                    run_id=item.run_id,
+                )
+                for item in reversed(messages)
+            ]
+
+    def list_conversation_messages_after(
+        self,
+        tenant_id: str,
+        user_id: str,
+        session_id: str,
+        *,
+        after_sequence: int = 0,
+        limit: int = 100,
+    ) -> list[ConversationMessage]:
+        """Return the oldest candidate page after one summary watermark."""
+        if after_sequence < 0:
+            raise ValueError("after_sequence must not be negative")
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        with self.session_factory() as session:
+            _get_chat_session(session, session_id, tenant_id, user_id)
+            messages = session.scalars(
+                select(ChatMessageRow)
+                .where(
+                    ChatMessageRow.session_id == session_id,
+                    ChatMessageRow.tenant_id == tenant_id,
+                    ChatMessageRow.user_id == user_id,
+                    ChatMessageRow.sequence > after_sequence,
+                )
+                .order_by(ChatMessageRow.sequence)
+                .limit(limit)
+            ).all()
+            return [
+                ConversationMessage(
+                    message_id=item.message_id,
+                    sequence=item.sequence,
+                    role=SessionMessageRole(item.role),
+                    content=item.content,
+                    run_id=item.run_id,
+                )
+                for item in messages
+            ]
+
+    def conversation_run_statuses(
+        self,
+        tenant_id: str,
+        user_id: str,
+        session_id: str,
+        run_ids: set[str],
+    ) -> dict[str, RunStatus]:
+        """Return statuses only for runs owned by the selected conversation."""
+        with self.session_factory() as session:
+            _get_chat_session(session, session_id, tenant_id, user_id)
+            if not run_ids:
+                return {}
+            rows = session.execute(
+                select(RunRow.run_id, RunRow.status)
+                .join(ChatMessageRow, ChatMessageRow.run_id == RunRow.run_id)
+                .where(
+                    RunRow.run_id.in_(run_ids),
+                    RunRow.tenant_id == tenant_id,
+                    RunRow.user_id == user_id,
+                    ChatMessageRow.session_id == session_id,
+                    ChatMessageRow.tenant_id == tenant_id,
+                    ChatMessageRow.user_id == user_id,
+                )
+                .distinct()
+            ).all()
+            return {run_id: RunStatus(status) for run_id, status in rows}
+
+    def is_owned_by(self, run_id: str, tenant_id: str, user_id: str) -> bool:
+        with self.session_factory() as session:
+            return session.scalar(
+                select(RunRow.run_id).where(
+                    RunRow.run_id == run_id, RunRow.tenant_id == tenant_id, RunRow.user_id == user_id
+                )
+            ) is not None
 
     def get_run_view(self, tenant_id: str, run_id: str) -> RunView:
         with self.session_factory() as session:
@@ -262,6 +387,7 @@ class RunRepository:
         self,
         tenant_id: str,
         *,
+        user_id: str | None = None,
         query: str | None = None,
         status: RunStatus | None = None,
         limit: int = 50,
@@ -273,6 +399,8 @@ class RunRepository:
                 .order_by(RunRow.updated_at.desc(), RunRow.run_id.desc())
                 .limit(limit)
             )
+            if user_id is not None:
+                statement = statement.where(RunRow.user_id == user_id)
             if status is not None:
                 statement = statement.where(RunRow.status == status)
             if query:
@@ -1245,6 +1373,7 @@ def _run_row(
         state_json={
             "state_version": STATE_SCHEMA_VERSION,
             "input": request.input,
+            "current_message": request.message or request.input,
             "inputs": request.inputs,
             "constraints": request.constraints,
             "requested_role": request.requested_role,

@@ -26,6 +26,7 @@ def list_traces(
     session: Session,
     tenant_id: str,
     *,
+    user_id: str | None = None,
     q: str | None = None,
     status: TraceStatus | None = None,
     name: str | None = None,
@@ -63,6 +64,8 @@ def list_traces(
         .join(counts, and_(counts.c.trace_id == root.trace_id, counts.c.run_id == root.run_id))
         .where(root.tenant_id == tenant_id, root.parent_run_id.is_(None))
     )
+    if user_id is not None:
+        stmt = stmt.where(RunRow.user_id == user_id)
     if q:
         # Escape LIKE metacharacters so ids and names are searched literally.
         pattern = f"%{_escape(q)}%"
@@ -122,7 +125,9 @@ def list_traces(
     return TraceListResponse(items=items, next_cursor=next_cursor)
 
 
-def trace_summary(session: Session, tenant_id: str, trace_id: str) -> TraceSummary | None:
+def trace_summary(
+    session: Session, tenant_id: str, trace_id: str, *, user_id: str | None = None
+) -> TraceSummary | None:
     root = session.scalar(
         select(TraceRunRow).where(
             TraceRunRow.tenant_id == tenant_id,
@@ -135,7 +140,7 @@ def trace_summary(session: Session, tenant_id: str, trace_id: str) -> TraceSumma
     run = session.scalar(
         select(RunRow).where(RunRow.tenant_id == tenant_id, RunRow.run_id == root.run_id)
     )
-    if run is None:
+    if run is None or (user_id is not None and run.user_id != user_id):
         return None
     child = aliased(TraceRunRow)
     count, errors = session.execute(

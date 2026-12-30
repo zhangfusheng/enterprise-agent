@@ -9,6 +9,7 @@ An offline model is free.
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar, Token
@@ -21,6 +22,22 @@ from pydantic import ValidationError
 CallOutcome = Literal["success", "structured_output_failure", "error"]
 ResearchOutcome = Literal["success", "error", "fallback"]
 ParseRejectionReason = Literal["transport", "schema", "semantic", "policy", "invariant"]
+ConversationSummaryOutcome = Literal[
+    "updated", "no_candidates", "not_due", "deferred", "blocked", "oversized", "failed"
+]
+
+_SUMMARY_OUTCOMES: tuple[ConversationSummaryOutcome, ...] = (
+    "updated",
+    "no_candidates",
+    "not_due",
+    "deferred",
+    "blocked",
+    "oversized",
+    "failed",
+)
+_SUMMARY_FAILURE_REASONS = frozenset(
+    {"none", "fixed_prompt", "input", "output", "conflict", "transport", "database", "lookup", "unexpected"}
+)
 
 _PARSE_REJECTION_REASONS: tuple[ParseRejectionReason, ...] = (
     "transport",
@@ -32,6 +49,56 @@ _PARSE_REJECTION_REASONS: tuple[ParseRejectionReason, ...] = (
 
 _INPUT_PRICE = "input_usd_per_million"
 _OUTPUT_PRICE = "output_usd_per_million"
+
+_SUMMARY_METRICS_LOCK = threading.Lock()
+_SUMMARY_COUNTS = {outcome: 0 for outcome in _SUMMARY_OUTCOMES}
+_SUMMARY_FAILURE_COUNTS = {reason: 0 for reason in _SUMMARY_FAILURE_REASONS}
+_SUMMARY_ATTEMPTS = 0
+_SUMMARY_LATENCY_MS = 0
+
+
+def record_conversation_summary_update(
+    *,
+    outcome: ConversationSummaryOutcome,
+    failure_reason: str | None,
+    attempts: int,
+    latency_ms: int,
+) -> None:
+    """Record bounded process-level telemetry without conversation content or IDs."""
+    reason = failure_reason or "none"
+    if reason not in _SUMMARY_FAILURE_REASONS:
+        reason = "unexpected"
+    with _SUMMARY_METRICS_LOCK:
+        _SUMMARY_COUNTS[outcome] += 1
+        _SUMMARY_FAILURE_COUNTS[reason] += 1
+        global _SUMMARY_ATTEMPTS, _SUMMARY_LATENCY_MS
+        _SUMMARY_ATTEMPTS += max(0, attempts)
+        _SUMMARY_LATENCY_MS += max(0, latency_ms)
+
+
+def conversation_summary_metrics_snapshot() -> dict[str, object]:
+    with _SUMMARY_METRICS_LOCK:
+        total = sum(_SUMMARY_COUNTS.values())
+        return {
+            "updates": total,
+            "outcomes": dict(_SUMMARY_COUNTS),
+            "failure_reasons": dict(_SUMMARY_FAILURE_COUNTS),
+            "attempts": _SUMMARY_ATTEMPTS,
+            "latency_ms": _SUMMARY_LATENCY_MS,
+            "success_rate": _rate(_SUMMARY_COUNTS["updated"], total),
+        }
+
+
+def reset_conversation_summary_metrics() -> None:
+    """Reset process metrics for deterministic tests."""
+    with _SUMMARY_METRICS_LOCK:
+        for outcome in _SUMMARY_COUNTS:
+            _SUMMARY_COUNTS[outcome] = 0
+        for reason in _SUMMARY_FAILURE_COUNTS:
+            _SUMMARY_FAILURE_COUNTS[reason] = 0
+        global _SUMMARY_ATTEMPTS, _SUMMARY_LATENCY_MS
+        _SUMMARY_ATTEMPTS = 0
+        _SUMMARY_LATENCY_MS = 0
 
 
 @dataclass(frozen=True, slots=True)

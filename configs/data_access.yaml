@@ -1,0 +1,15 @@
+# Fixed VM accounts. Unknown accounts have no data access.
+# API and workers must use the same server-owned configuration.
+grants:
+  - tenant_id: tenant_a
+    user_id: local-user
+    authorized_game_ids: [game_a]
+  - tenant_id: tenant_a
+    user_id: ops_admin
+    authorized_game_ids: [game_a, game_b]
+  - tenant_id: tenant_a
+    user_id: ops_game_a
+    authorized_game_ids: [game_a]
+  - tenant_id: tenant_a
+    user_id: ops_no_access
+    authorized_game_ids: []

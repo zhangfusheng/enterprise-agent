@@ -34,12 +34,24 @@ from enterprise_agent.contracts.results import AgentResult, ResultStatus
 from enterprise_agent.runtime.budgets import BudgetExceeded
 from enterprise_agent.runtime.cancellation import CancellationRequested
 from enterprise_agent.runtime.untrusted import fence, task_suffix
+from enterprise_agent.semantic_query.schemas import (
+    DiagnosisReport,
+    FactResult,
+    QueryResult,
+    QueryStatus,
+)
 from enterprise_agent.tools.gateway import ToolDenied, ToolGateway
 from enterprise_agent.tools.save_report import ReportStore
 
 _RUN_CONTROL = (CancellationRequested, BudgetExceeded, ToolDenied)
 _MISSING_SUMMARY = "缺少分析摘要"
 _MISSING_VALIDATED_CLAIMS = "缺少经过校验的分析声明"
+_QUERY_HAS_NO_AMOUNT = "查询没有可引用的数值"
+_BLOCKED_QUERY = {
+    QueryStatus.REJECTED,
+    QueryStatus.NOT_READY,
+    QueryStatus.CLARIFICATION,
+}
 
 
 class AnalysisAgent:
@@ -64,6 +76,15 @@ class AnalysisAgent:
         self.gateway = gateway
 
     def run(self, request: AnalysisRequest, context: ExecutionContext) -> AgentResult:
+        if request.query_evidence is not None and request.query_evidence.status in _BLOCKED_QUERY:
+            return _blocked_query(request, context)
+        if request.diagnosis is not None and request.diagnosis.status is not QueryStatus.SUCCESS:
+            return _blocked_named(request, context, "diagnosis", request.diagnosis)
+        if request.fact_evidence is not None and request.fact_evidence.status not in {
+            QueryStatus.SUCCESS,
+            QueryStatus.EMPTY,
+        }:
+            return _blocked_named(request, context, "fact_result", request.fact_evidence)
         research_mode = request.research_evidence is not None
         if research_mode:
             assert request.research_evidence is not None
@@ -103,7 +124,14 @@ class AnalysisAgent:
         try:
             messages = self.harness.invoke(
                 self.role,
-                _prompt(request.objective, sources, require_claims=research_mode),
+                _prompt(
+                    request.objective,
+                    sources,
+                    require_claims=research_mode,
+                    query_evidence=request.query_evidence,
+                    diagnosis=request.diagnosis,
+                    fact_evidence=request.fact_evidence,
+                ),
                 tools=tools,
                 thread_id=context.run_id,
                 **_model_profile_argument(context),
@@ -166,6 +194,9 @@ def _prompt(
     evidence: list[dict[str, Any]],
     *,
     require_claims: bool = False,
+    query_evidence: QueryResult | None = None,
+    diagnosis: DiagnosisReport | None = None,
+    fact_evidence: FactResult | None = None,
 ) -> str:
     payload = {
         "objective": objective,
@@ -188,7 +219,60 @@ def _prompt(
         f"{json.dumps(citation_manifest, ensure_ascii=False)}\n"
         f"{fence('user_goal', objective)}\n"
         f"{fence('evidence', json.dumps(evidence, ensure_ascii=False))}\n"
+        f"{_query_fence(query_evidence)}"
+        f"{_json_fence('diagnosis', diagnosis, '诊断数字只能引用诊断结果里的 current_amount、baseline_amount、delta、change_ratio 和 slices。')}"
+        f"{_json_fence('fact_result', fact_evidence, '明细数字只能引用事实结果里的 amount。')}"
         f"{task_suffix(payload)}"
+    )
+
+
+def _query_fence(query_evidence: QueryResult | None) -> str:
+    if query_evidence is None:
+        return ""
+    payload = query_evidence.model_dump(mode="json")
+    return (
+        "业务指标只能引用查询结果里的 amount。结果没有 amount 时不要补数字。\n"
+        f"{fence('query_result', json.dumps(payload, ensure_ascii=False))}\n"
+    )
+
+
+def _json_fence(name: str, evidence: DiagnosisReport | FactResult | None, instruction: str) -> str:
+    if evidence is None:
+        return ""
+    payload = evidence.model_dump(mode="json")
+    return f"{instruction}结果没有数字时不要补。\n{fence(name, json.dumps(payload, ensure_ascii=False))}\n"
+
+
+def _blocked_named(
+    request: AnalysisRequest,
+    context: ExecutionContext,
+    key: str,
+    evidence: DiagnosisReport | FactResult,
+) -> AgentResult:
+    del request
+    summary = _QUERY_HAS_NO_AMOUNT
+    return AgentResult(
+        status=ResultStatus.FAILED,
+        summary=summary,
+        structured_data={key: evidence.model_dump(mode="json")},
+        unmet_requirements=[summary],
+        errors=[evidence.status.value],
+        agent_id=context.agent_id,
+        parent_agent_id=context.parent_agent_id,
+    )
+
+
+def _blocked_query(request: AnalysisRequest, context: ExecutionContext) -> AgentResult:
+    assert request.query_evidence is not None
+    summary = _QUERY_HAS_NO_AMOUNT
+    return AgentResult(
+        status=ResultStatus.FAILED,
+        summary=summary,
+        structured_data={"query_result": request.query_evidence.model_dump(mode="json")},
+        unmet_requirements=[summary],
+        errors=[request.query_evidence.status.value],
+        agent_id=context.agent_id,
+        parent_agent_id=context.parent_agent_id,
     )
 
 

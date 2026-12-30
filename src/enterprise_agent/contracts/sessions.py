@@ -17,6 +17,16 @@ class SessionMessage(BaseModel):
     run_id: str
 
 
+class ConversationMessage(BaseModel):
+    """One ordered message used to build model conversation context."""
+
+    message_id: str
+    sequence: int = Field(ge=1)
+    role: SessionMessageRole
+    content: str
+    run_id: str
+
+
 class SessionSummary(BaseModel):
     session_id: str
     title: str

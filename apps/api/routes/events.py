@@ -1,24 +1,18 @@
 import json
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 
-from apps.api.dependencies import container, identity
+from apps.api.dependencies import container, identity, require_run_owner
 from enterprise_agent.contracts.context import IdentityContext
 from enterprise_agent.contracts.runs import RunStatus
-from enterprise_agent.infrastructure.repositories.runs import TenantNotFound
 
-router = APIRouter(prefix="/api/v1/runs", tags=["events"])
+router = APIRouter(prefix="/api/v1/runs", tags=["events"], dependencies=[Depends(require_run_owner)])
 
 
 @router.get("/{run_id}/events")
 def events(run_id: str, after: int = Query(default=0, ge=0), app=Depends(container), user: IdentityContext = Depends(identity)):
-    try:
-        app.runs.get_run_view(user.tenant_id, run_id)
-    except TenantNotFound as exc:
-        raise HTTPException(status_code=404, detail="run not found") from exc
-
     def stream():
         cursor = after
         deadline = time.monotonic() + 30

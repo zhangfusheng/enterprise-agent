@@ -35,6 +35,8 @@ profiles:
   - name: offline-default
     provider: offline
     model_name: deterministic-v1
+    context_size: 32768
+    output_size: 4096
     capabilities: [structured_output, tool_calling]
   - name: openai-default
     provider: openai_compatible
@@ -79,6 +81,8 @@ bindings:
   - role: research
     model_profile: qwen-default
   - role: analysis
+    model_profile: qwen-default
+  - role: data_query
     model_profile: qwen-default
   - role: subagent
     model_profile: qwen-default

@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   barGeometry,
+  conversationContext,
   controlledStopMessage,
   duration,
+  formatTokenCount,
   hasActionableError,
+  historyBudgetRatio,
   isLive,
   timeBounds,
   visibleSpans,
 } from "./trace";
-import type { Span } from "./types";
+import type { RunEvent, Span } from "./types";
 
 function span(id: string, options: Partial<Span> = {}): Span {
   return {
@@ -69,6 +72,73 @@ describe("trace tree navigation", () => {
     expect(hasActionableError(failure)).toBe(true);
   });
 });
+describe("conversation history budget", () => {
+  const observation = {
+    model_profile: "qwen-default",
+    context_size: 1_000_000,
+    output_reserve: 4096,
+    safety_margin: 100_000,
+    current_message_tokens: 16,
+    history_budget: 400_000,
+    selected_history_tokens: 4412,
+    estimated_input_tokens: 4428,
+    candidate_message_count: 5,
+    included_message_count: 3,
+    dropped_message_count: 2,
+    ignored_message_count: 0,
+    truncated: true,
+    candidate_limit_reached: false,
+    summary_version: 2,
+    summary_tokens: 800,
+    raw_history_budget: 399_200,
+  };
+  function event(sequence: number, data: RunEvent["data"]): RunEvent {
+    return {
+      sequence,
+      event_type: "run.created",
+      stage: "submit",
+      message: "Run 已创建",
+      created_at: "2026-11-23T18:09:55.552759",
+      data,
+    };
+  }
+
+  it("reads the earliest valid history budget from run events", () => {
+    expect(
+      conversationContext([
+        event(2, { conversation_context: { ...observation, history_budget: 1 } }),
+        event(1, { conversation_context: observation }),
+        event(3, {}),
+      ]),
+    ).toEqual(observation);
+    expect(conversationContext([event(1, { conversation_context: { history_budget: 1 } })])).toBeNull();
+    const legacy = Object.fromEntries(
+      Object.entries(observation).filter(
+        ([key]) => !["summary_version", "summary_tokens", "raw_history_budget"].includes(key),
+      ),
+    );
+    expect(conversationContext([event(1, { conversation_context: legacy })])).toEqual({
+      ...legacy,
+      summary_version: null,
+      summary_tokens: 0,
+      raw_history_budget: legacy.history_budget,
+    });
+    expect(conversationContext([
+      event(1, { conversation_context: { ...observation, summary_version: 0 } }),
+    ])).toBeNull();
+    expect(conversationContext([
+      event(1, { conversation_context: { ...observation, summary_tokens: -1 } }),
+    ])).toBeNull();
+    expect(conversationContext([
+      event(1, { conversation_context: { ...observation, raw_history_budget: 1.5 } }),
+    ])).toBeNull();
+    expect(formatTokenCount(400000)).toBe("400,000");
+    expect(historyBudgetRatio(observation)).toBeCloseTo(4412 / 400000);
+    expect(historyBudgetRatio({ ...observation, history_budget: 0, selected_history_tokens: 0 })).toBe(0);
+    expect(historyBudgetRatio({ ...observation, history_budget: 10, selected_history_tokens: 40 })).toBe(1);
+  });
+});
+
 describe("time and completion semantics", () => {
   it("handles zero-duration, missing durations and running spans", () => {
     expect(duration(null)).toBe("—");

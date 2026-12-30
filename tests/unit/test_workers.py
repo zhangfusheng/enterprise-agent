@@ -66,8 +66,19 @@ class _Delegation:
         self.analysis_agent = agent
         self.calls = []
 
-    def delegate_analysis(self, parent, objective, evidence, agent_count, *, research_evidence=None):
-        self.calls.append((parent, objective, evidence, agent_count, research_evidence))
+    def delegate_analysis(
+        self,
+        parent,
+        objective,
+        evidence,
+        agent_count,
+        *,
+        research_evidence=None,
+        query_evidence=None,
+        diagnosis=None,
+        fact_evidence=None,
+    ):
+        self.calls.append((parent, objective, evidence, agent_count, research_evidence, query_evidence))
         return AgentResult(status=ResultStatus.SUCCESS, summary="delegated")
 
 
@@ -154,6 +165,7 @@ def test_analysis_reads_dependency_evidence_and_can_delegate():
     assert delegated.summary == "delegated"
     assert delegation.calls[0][1:4] == ("write the report", [], 2)
     assert delegation.calls[0][4].sources == []
+    assert delegation.calls[0][5] is None
 
 
 def test_bind_run_replaces_gateway_on_every_bound_agent():

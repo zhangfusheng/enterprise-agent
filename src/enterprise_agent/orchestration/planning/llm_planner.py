@@ -43,7 +43,8 @@ _INSTRUCTIONS = (
     "依赖只能指向本次候选里的其他任务。输入只能是给定资料名，或 result:任务标识。"
     "每个目标都要被至少一个任务覆盖，goal_ids 必须原样使用给出的目标标识。"
     "已完成任务必须保留原来的任务标识，不要改写，不要删除。"
-    "路线为 multi 时，先安排 research 收集证据，每个 analysis 任务的 depends_on 都要包含该 research 任务。"
+    "路线为 multi 时，网页证据先安排 research，业务指标先安排 data_query，"
+    "每个 analysis 任务的 depends_on 都要包含对应的证据任务。"
 )
 
 
@@ -303,7 +304,7 @@ def compile_draft(
             if ref not in material_names:
                 raise PlanValidationError(f"task {task.task_id} references unknown input")
     if route.route == RouteKind.MULTI:
-        _require_research_before_analysis(tasks)
+        _require_evidence_before_analysis(tasks, spec)
     plan = GlobalPlan(
         plan_version=plan_version,
         task_id=run_id,
@@ -325,7 +326,7 @@ def _needs_model(spec: GoalSpec, route: RouteDecision) -> bool:
 
 def _default_task_key(role: str, task_id: str, *, unique_phase: bool) -> str:
     """Give legacy/model drafts a useful phase key when they omit task_key."""
-    if unique_phase and role in {"research", "analysis"}:
+    if unique_phase and role in {"research", "analysis", "data_query"}:
         return role
     return task_id
 
@@ -337,17 +338,25 @@ def _requested_capabilities(spec: GoalSpec) -> set[str]:
     return found
 
 
-def _require_research_before_analysis(tasks: list[TaskSpec]) -> None:
+def _require_evidence_before_analysis(tasks: list[TaskSpec], spec: GoalSpec) -> None:
     by_id = {task.task_id: task for task in tasks}
-    research = [task.task_id for task in tasks if task.agent_role == "research"]
     analysis = [task for task in tasks if task.agent_role == "analysis"]
-    if not research or not analysis:
-        raise PlanValidationError("multi plan must include research and analysis")
-    if any(not _reaches(task, by_id) for task in analysis):
-        raise PlanValidationError("analysis must depend on research")
+    if not analysis:
+        raise PlanValidationError("multi plan must include analysis")
+    requested = _requested_capabilities(spec)
+    evidence_roles: list[str] = []
+    if "data_query" in requested:
+        evidence_roles.append("data_query")
+    if "data_query" not in requested or requested & {"web_search", "web_fetch", "workspace_read"}:
+        evidence_roles.append("research")
+    for role in evidence_roles:
+        if not any(task.agent_role == role for task in tasks):
+            raise PlanValidationError(f"multi plan must include {role} and analysis")
+        if any(not _reaches(task, by_id, role) for task in analysis):
+            raise PlanValidationError(f"analysis must depend on {role}")
 
 
-def _reaches(task: TaskSpec, by_id: dict[str, TaskSpec]) -> bool:
+def _reaches(task: TaskSpec, by_id: dict[str, TaskSpec], role: str) -> bool:
     seen: set[str] = set()
     stack = list(task.depends_on)
     while stack:
@@ -356,7 +365,7 @@ def _reaches(task: TaskSpec, by_id: dict[str, TaskSpec]) -> bool:
             continue
         seen.add(current)
         dependency = by_id[current]
-        if dependency.agent_role == "research":
+        if dependency.agent_role == role:
             return True
         stack.extend(dependency.depends_on)
     return False

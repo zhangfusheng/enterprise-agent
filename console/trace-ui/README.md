@@ -26,7 +26,7 @@ npm run dev
 TRACE_API_TARGET=http://127.0.0.1:9000 npm run dev
 ```
 
-默认开发租户为 `local-tenant`，右上角可以切换。可通过 `VITE_TRACE_TENANT` 配置初始值；浏览器请求携带项目原有的 `X-Tenant-Id` 开发身份头。租户切换后使用独立缓存，后端列表、详情、摘要及导出均按租户过滤。此开发身份机制不是生产认证；项目现有 production 身份适配器未配置时继续返回 503。
+默认开发租户为 `tenant_a`，用户为 `local-user`。在右上角选择租户和运营账号，浏览器会随请求发送对应的 `X-Tenant-Id` 和 `X-User-Id`。列表、详情、摘要和导出均按租户及账号过滤。可用 `VITE_TRACE_TENANT` 配置初始租户。
 
 `.env.local` 仅用于公开前端配置，参考 `.env.example`。不要填写模型供应商密钥。
 

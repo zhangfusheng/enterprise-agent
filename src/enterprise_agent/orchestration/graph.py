@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from functools import wraps
 from typing import Any
 
@@ -6,6 +7,7 @@ from langgraph.types import interrupt
 
 from enterprise_agent.agents.answer.definition import AnswerAgent
 from enterprise_agent.agents.answer.schemas import AnswerRequest
+from enterprise_agent.agents.data_query.player_lookup import is_player_lookup_question
 from enterprise_agent.contracts.context import ExecutionContext
 from enterprise_agent.contracts.goals import GoalSpec
 from enterprise_agent.contracts.plans import GlobalPlan, PlanHistoryEntry, TaskSpec, TaskStatus
@@ -68,6 +70,7 @@ class GraphDependencies:
         reasoning_effort: str | None = None,
         external_network_allowed: bool = True,
         network_mode: str = "external",
+        resolve_data_access: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         self.parser = parser or GoalParser()
         self.router = Router(policy)
@@ -84,6 +87,7 @@ class GraphDependencies:
         self.reasoning_effort = reasoning_effort
         self.external_network_allowed = external_network_allowed
         self.network_mode = network_mode
+        self.resolve_data_access = resolve_data_access or (lambda: ())
 
 
 def _traced(name: str):
@@ -109,9 +113,11 @@ class _OrchestrationNodes:
     @_traced("parse_route")
     def parse_route(self, state: OrchestrationState) -> dict:
         inputs = list(state.get("inputs", []))
+        message = state.get("current_message") or state["input_text"]
+        lookup = is_player_lookup_question(message)
         parsed = parse_request(
-            self.deps.parser,
-            state["input_text"],
+            GoalParser() if lookup else self.deps.parser,
+            message if lookup else state["input_text"],
             inputs,
             state.get("constraints", {}),
         )
@@ -421,6 +427,7 @@ class _OrchestrationNodes:
             allowed_roles=self.deps.policy.roles(),
             allowed_tools=self.deps.policy.tools(),
             metadata={
+                "authorized_game_ids": self.deps.resolve_data_access(),
                 "role": "research",
                 "scopes": self.deps.workers.tool_scopes(),
                 "external_network_allowed": self.deps.external_network_allowed,

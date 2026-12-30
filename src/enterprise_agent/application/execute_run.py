@@ -15,6 +15,7 @@ from enterprise_agent.contracts.state import (
     STATE_SCHEMA_VERSION,
     migrate_orchestration_state,
 )
+from enterprise_agent.governance.data_access import authorized_games
 from enterprise_agent.infrastructure.database.models import RunRow
 from enterprise_agent.infrastructure.observability.logging import log_orchestration
 from enterprise_agent.infrastructure.observability.metrics import (
@@ -69,6 +70,7 @@ def execute_run(container: Container, run_id: str, worker_id: str) -> None:
     failure outcome cannot be recorded so the caller can retry.
     """
     _RunExecution(container, run_id, worker_id).run()
+    container.update_conversation_summary(run_id)
 
 
 class _RunExecution:
@@ -199,6 +201,9 @@ class _RunExecution:
                 or self.container.settings.offline_mode
             ),
             network_mode=_network_mode(self.container.settings),
+            resolve_data_access=lambda: authorized_games(
+                self.container.settings.data_access_config, row.tenant_id, row.user_id
+            ),
         )
         config = {
             "configurable": {"thread_id": self.run_id},
@@ -228,6 +233,7 @@ class _RunExecution:
             "tenant_id": self.tenant_id,
             "user_id": row.user_id,
             "input_text": self.input_text,
+            "current_message": str(data.get("current_message") or self.input_text),
             "inputs": self.inputs,
             "constraints": self.constraints,
             "requested_role": _optional_text(data.get("requested_role"), "requested_role"),

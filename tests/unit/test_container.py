@@ -1,10 +1,16 @@
+import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import inspect
 
 from enterprise_agent.bootstrap.container import BootstrapError, Container, _load_policy
 from enterprise_agent.bootstrap.settings import Settings
+from enterprise_agent.contracts.runs import RunCreate, RunStatus
+from enterprise_agent.infrastructure.repositories.conversation_summaries import (
+    ConversationSummaryConflict,
+)
 from enterprise_agent.tools.workspace import WorkspaceDenied
 
 
@@ -19,6 +25,119 @@ def test_open_gateway_isolates_run_state(container: Container):
     assert first.cancellation is not second.cancellation
     assert first.idempotency_store == {}
     assert first.idempotency_store is not second.idempotency_store
+
+
+def test_rolling_summary_is_fully_disconnected_when_disabled(container: Container):
+    assert container.settings.conversation_summary_enabled is False
+    assert container.conversation_summary_updater is None
+    assert container.conversation_context._summary_repository is None
+
+    run_id = _succeeded_run(container)
+    assert container.update_conversation_summary(run_id) is None
+
+
+def test_rolling_summary_is_completely_disconnected_when_disabled(container: Container):
+    assert container.settings.conversation_summary_enabled is False
+    assert container.conversation_summary_updater is None
+    assert container.conversation_context._summary_repository is None
+
+
+def test_rolling_summary_wiring_uses_explicit_profile(tmp_path: Path):
+    instance = Container(
+        Settings(
+            environment="development",
+            database_url=f"sqlite:///{tmp_path}/app.sqlite",
+            checkpoint_url=f"sqlite:///{tmp_path}/checkpoint.sqlite",
+            artifact_root=tmp_path / "artifacts",
+            offline_mode=True,
+            conversation_summary_enabled=True,
+            conversation_summary_model_profile="offline-default",
+        )
+    )
+    try:
+        assert instance.conversation_summary_updater is not None
+        assert instance.conversation_context._summary_repository is instance.conversation_summaries
+    finally:
+        instance.close()
+
+
+def test_rolling_summary_rejects_unknown_model_profile(tmp_path: Path):
+    with pytest.raises(BootstrapError, match="not explicitly usable"):
+        Container(
+            Settings(
+                environment="development",
+                database_url=f"sqlite:///{tmp_path}/app.sqlite",
+                checkpoint_url=f"sqlite:///{tmp_path}/checkpoint.sqlite",
+                artifact_root=tmp_path / "artifacts",
+                offline_mode=True,
+                conversation_summary_enabled=True,
+                conversation_summary_model_profile="missing-profile",
+            )
+        )
+
+
+def _succeeded_run(container: Container) -> str:
+    run_id = container.runs.create("tenant-a", "user-a", RunCreate(input="目标"))
+    container.runs.transition("tenant-a", run_id, RunStatus.RUNNING)
+    container.runs.transition(
+        "tenant-a", run_id, RunStatus.SUCCEEDED, summary="已完成"
+    )
+    return run_id
+
+
+def test_summary_cas_conflict_is_retried_without_changing_successful_run(container: Container):
+    class _ConflictOnce:
+        def __init__(self):
+            self.calls = 0
+
+        def update(self, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise ConversationSummaryConflict("concurrent update")
+            return SimpleNamespace(
+                action="updated",
+                failure_reason=None,
+                snapshot=None,
+                previous_version=None,
+                candidate_message_count=2,
+            )
+
+    updater = _ConflictOnce()
+    container.conversation_summary_updater = updater  # type: ignore[assignment]
+    run_id = _succeeded_run(container)
+
+    result = container.update_conversation_summary(run_id)
+    assert result is not None
+    assert result.action == "updated"
+    assert updater.calls == 2
+    assert container.runs.get_run_view("tenant-a", run_id).status == RunStatus.SUCCEEDED
+
+
+def test_summary_model_failure_is_degraded_without_retrying_or_changing_run(
+    container: Container,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    summary_logger = logging.getLogger("enterprise_agent.bootstrap.container")
+    monkeypatch.setattr(summary_logger, "disabled", False)
+    caplog.set_level(logging.ERROR, logger=summary_logger.name)
+    class _BrokenModel:
+        def __init__(self):
+            self.calls = 0
+
+        def update(self, **_kwargs):
+            self.calls += 1
+            raise ValueError("private model response content")
+
+    updater = _BrokenModel()
+    container.conversation_summary_updater = updater  # type: ignore[assignment]
+    run_id = _succeeded_run(container)
+
+    assert container.update_conversation_summary(run_id) is None
+    assert updater.calls == 1
+    assert container.runs.get_run_view("tenant-a", run_id).status == RunStatus.SUCCEEDED
+    assert "ValueError" in caplog.text
+    assert "private model response content" not in caplog.text
 
 
 def test_config_snapshot_uses_each_profiles_provider(container: Container):

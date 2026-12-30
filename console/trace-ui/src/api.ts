@@ -10,6 +10,15 @@ import type {
   TraceView,
 } from "./types";
 
+export interface Account {
+  tenantId: string;
+  userId: string;
+}
+
+function identityHeaders(account: Account) {
+  return { "X-Tenant-Id": account.tenantId, "X-User-Id": account.userId };
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -19,9 +28,9 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, tenant: string, signal?: AbortSignal) {
+async function request(path: string, account: Account, signal?: AbortSignal) {
   const response = await fetch(`/api/v1${path}`, {
-    headers: { "X-Tenant-Id": tenant },
+    headers: identityHeaders(account),
     signal,
   });
   if (!response.ok) {
@@ -42,7 +51,7 @@ async function request(path: string, tenant: string, signal?: AbortSignal) {
 
 async function jsonRequest(
   path: string,
-  tenant: string,
+  account: Account,
   init: RequestInit = {},
   signal?: AbortSignal,
 ) {
@@ -50,7 +59,7 @@ async function jsonRequest(
     ...init,
     headers: {
       "content-type": "application/json",
-      "X-Tenant-Id": tenant,
+      ...identityHeaders(account),
       ...(init.headers || {}),
     },
     signal,
@@ -69,9 +78,22 @@ async function jsonRequest(
   return response;
 }
 
+export interface CurrentIdentity {
+  tenant_id: string;
+  user_id: string;
+  auth_source: string;
+  is_authenticated: boolean;
+  scopes: string[];
+  data_query: { enabled: boolean; authorized_game_ids: string[] };
+}
+
+export async function getIdentity(account: Account, signal?: AbortSignal): Promise<CurrentIdentity> {
+  return (await request("/me", account, signal)).json();
+}
+
 export async function getRuns(
   params: URLSearchParams,
-  tenant: string,
+  account: Account,
   signal: AbortSignal,
 ): Promise<{ items: RunView[] }> {
   const query = new URLSearchParams();
@@ -79,21 +101,21 @@ export async function getRuns(
     if (params.get(key)) query.set(key, params.get(key)!);
   }
   query.set("limit", "50");
-  return (await request(`/runs?${query}`, tenant, signal)).json();
+  return (await request(`/runs?${query}`, account, signal)).json();
 }
 
 export async function getRun(
   runId: string,
-  tenant: string,
+  account: Account,
   signal?: AbortSignal,
 ): Promise<RunView> {
   return (
-    await request(`/runs/${encodeURIComponent(runId)}`, tenant, signal)
+    await request(`/runs/${encodeURIComponent(runId)}`, account, signal)
   ).json();
 }
 
 export async function createRun(
-  tenant: string,
+  account: Account,
   body: {
     input: string;
     constraints?: Record<string, string>;
@@ -112,7 +134,7 @@ export async function createRun(
   reasoning_effort: ReasoningEffort | null;
 }> {
   return (
-    await jsonRequest(`/runs`, tenant, {
+    await jsonRequest(`/runs`, account, {
       method: "POST",
       body: JSON.stringify(body),
     })
@@ -120,52 +142,52 @@ export async function createRun(
 }
 
 export async function getModels(
-  tenant: string,
+  account: Account,
   signal?: AbortSignal,
 ): Promise<{ items: ModelOption[]; offline_mode: boolean }> {
-  return (await request("/models", tenant, signal)).json();
+  return (await request("/models", account, signal)).json();
 }
 
 export async function getSessions(
-  tenant: string,
+  account: Account,
   signal?: AbortSignal,
 ): Promise<{ items: SessionSummary[] }> {
-  return (await request("/sessions?limit=100", tenant, signal)).json();
+  return (await request("/sessions?limit=100", account, signal)).json();
 }
 
 export async function getSession(
-  tenant: string,
+  account: Account,
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<SessionView> {
   return (
-    await request(`/sessions/${encodeURIComponent(sessionId)}`, tenant, signal)
+    await request(`/sessions/${encodeURIComponent(sessionId)}`, account, signal)
   ).json();
 }
 
-export async function cancelRun(tenant: string, runId: string) {
+export async function cancelRun(account: Account, runId: string) {
   return (
-    await jsonRequest(`/runs/${encodeURIComponent(runId)}/cancel`, tenant, {
+    await jsonRequest(`/runs/${encodeURIComponent(runId)}/cancel`, account, {
       method: "POST",
     })
   ).json();
 }
 
-export async function resumeRun(tenant: string, runId: string) {
+export async function resumeRun(account: Account, runId: string) {
   return (
-    await jsonRequest(`/runs/${encodeURIComponent(runId)}/resume`, tenant, {
+    await jsonRequest(`/runs/${encodeURIComponent(runId)}/resume`, account, {
       method: "POST",
     })
   ).json();
 }
 
 export async function addRunInput(
-  tenant: string,
+  account: Account,
   runId: string,
   input: string,
 ) {
   return (
-    await jsonRequest(`/runs/${encodeURIComponent(runId)}/input`, tenant, {
+    await jsonRequest(`/runs/${encodeURIComponent(runId)}/input`, account, {
       method: "POST",
       body: JSON.stringify({ input }),
     })
@@ -173,24 +195,24 @@ export async function addRunInput(
 }
 
 export async function getArtifacts(
-  tenant: string,
+  account: Account,
   runId: string,
   signal?: AbortSignal,
 ): Promise<{ artifacts: Artifact[] }> {
   return (
-    await request(`/runs/${encodeURIComponent(runId)}/artifacts`, tenant, signal)
+    await request(`/runs/${encodeURIComponent(runId)}/artifacts`, account, signal)
   ).json();
 }
 
 export async function downloadArtifact(
-  tenant: string,
+  account: Account,
   runId: string,
   artifactId: string,
   name: string,
 ) {
   const response = await request(
     `/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}/download`,
-    tenant,
+    account,
   );
   const url = URL.createObjectURL(await response.blob());
   const anchor = document.createElement("a");
@@ -201,7 +223,7 @@ export async function downloadArtifact(
 }
 
 export async function streamRunEvents(
-  tenant: string,
+  account: Account,
   runId: string,
   after: number,
   signal: AbortSignal,
@@ -209,7 +231,7 @@ export async function streamRunEvents(
 ) {
   const response = await fetch(
     `/api/v1/runs/${encodeURIComponent(runId)}/events?after=${after}`,
-    { headers: { Accept: "text/event-stream", "X-Tenant-Id": tenant }, signal },
+    { headers: { Accept: "text/event-stream", ...identityHeaders(account) }, signal },
   );
   if (!response.ok || !response.body) {
     throw new ApiError(response.status || 500, "实时事件流暂时不可用。");
@@ -235,7 +257,7 @@ export async function streamRunEvents(
 
 export async function getTraces(
   params: URLSearchParams,
-  tenant: string,
+  account: Account,
   signal: AbortSignal,
 ): Promise<TraceList> {
   const query = new URLSearchParams();
@@ -252,20 +274,20 @@ export async function getTraces(
     if (params.get(key)) query.set(key, params.get(key)!);
   }
   query.set("limit", "30");
-  return (await request(`/traces?${query}`, tenant, signal)).json();
+  return (await request(`/traces?${query}`, account, signal)).json();
 }
 export async function getTrace(
   runId: string,
-  tenant: string,
+  account: Account,
   signal: AbortSignal,
 ): Promise<TraceView> {
   return (
-    await request(`/runs/${encodeURIComponent(runId)}/trace`, tenant, signal)
+    await request(`/runs/${encodeURIComponent(runId)}/trace`, account, signal)
   ).json();
 }
-export async function exportTrace(runId: string, tenant: string) {
+export async function exportTrace(runId: string, account: Account) {
   const blob = await (
-    await request(`/runs/${encodeURIComponent(runId)}/trace/export`, tenant)
+    await request(`/runs/${encodeURIComponent(runId)}/trace/export`, account)
   ).blob();
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");

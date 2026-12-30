@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # must opt in explicitly.
     allow_external_network: bool = False
     dev_identity: bool = True
+    data_access_config: Path = Path("configs/data_access.yaml")
+    player_database_path: Path = Path("game_players.sqlite")
     worker_poll_seconds: float = Field(default=1.0, gt=0)
     lease_seconds: int = Field(default=30, ge=5)
     lease_renew_interval_seconds: int = Field(default=10, ge=1)
@@ -33,6 +35,28 @@ class Settings(BaseSettings):
     max_tool_calls: int = Field(default=80, ge=1)
     max_steps: int = Field(default=100, ge=1)
     max_runtime_seconds: int = Field(default=300, ge=1)
+    # Server-owned context policy, captured when the container is constructed.
+    # Model capacities remain in model cards / explicit profile configuration.
+    conversation_candidate_message_limit: int = Field(default=100, ge=1)
+    conversation_output_reserve_tokens: int = Field(default=4_096, ge=0)
+    conversation_safety_margin_ratio: float = Field(
+        default=0.10, ge=0, lt=1, allow_inf_nan=False
+    )
+    conversation_minimum_safety_margin_tokens: int = Field(default=1_024, ge=0)
+    conversation_history_budget_ratio: float = Field(
+        default=0.40, ge=0, le=1, allow_inf_nan=False
+    )
+    conversation_summary_enabled: bool = False
+    conversation_summary_model_profile: str = ""
+    conversation_summary_candidate_message_limit: int = Field(default=100, ge=1)
+    conversation_summary_recent_turns_to_keep: int = Field(default=4, ge=0)
+    conversation_summary_output_reserve_tokens: int = Field(default=2_048, ge=1)
+    conversation_summary_safety_margin_ratio: float = Field(
+        default=0.10, ge=0, lt=1, allow_inf_nan=False
+    )
+    conversation_summary_minimum_safety_margin_tokens: int = Field(default=1_024, ge=0)
+    conversation_summary_request_overhead_tokens: int = Field(default=256, ge=0)
+    conversation_summary_max_attempts: int = Field(default=2, ge=1, le=5)
     research_max_search_calls: int = Field(default=3, ge=1)
     research_max_fetch_calls: int = Field(default=8, ge=0)
     research_max_tool_calls: int = Field(default=12, ge=1)
@@ -134,6 +158,13 @@ class Settings(BaseSettings):
         return value
 
     def validate_startup(self) -> None:
+        if (
+            self.conversation_summary_enabled
+            and not self.conversation_summary_model_profile.strip()
+        ):
+            raise ValueError(
+                "EA_CONVERSATION_SUMMARY_MODEL_PROFILE is required when rolling summary is enabled"
+            )
         if self.environment == "production" and self.dev_identity:
             raise ValueError("EA_DEV_IDENTITY=true is not allowed in production")
         if self.environment == "production" and self.offline_mode:

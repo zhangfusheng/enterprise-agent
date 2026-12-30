@@ -190,6 +190,63 @@ def test_fake_profile_skips_card_lookup(tmp_path: Path):
     validate_profile_cards(config, ModelCatalog(tmp_path))
 
 
+def test_registry_exposes_limits_from_model_card(tmp_path: Path):
+    _write_card(
+        tmp_path,
+        "openai_chat",
+        "gpt-4o-mini",
+        extra={"context_size": 128_000, "output_size": 16_384},
+    )
+    registry = ModelRegistry(
+        _config(
+            protocol="openai_compatible",
+            vendor="openai_chat",
+            model_name="gpt-4o-mini",
+        ),
+        ModelCatalog(tmp_path),
+    )
+
+    limits = registry.limits("research")
+    assert limits.context_size == 128_000
+    assert limits.output_size == 16_384
+
+
+def test_registry_uses_explicit_profile_limits_without_a_model_card(tmp_path: Path):
+    config = _config(protocol="fake", vendor=None, model_name="deterministic-v1")
+    profile = config.profiles[0].model_copy(
+        update={"context_size": 32_768, "output_size": 4_096}
+    )
+    registry = ModelRegistry(
+        config.model_copy(update={"profiles": [profile]}),
+        ModelCatalog(tmp_path),
+    )
+
+    limits = registry.limits("research")
+
+    assert limits.context_size == 32_768
+    assert limits.output_size == 4_096
+
+
+def test_registry_rejects_missing_limits_instead_of_using_defaults(tmp_path: Path):
+    registry = ModelRegistry(
+        _config(protocol="fake", vendor=None, model_name="deterministic-v1"),
+        ModelCatalog(tmp_path),
+    )
+
+    with pytest.raises(KeyError, match="no explicit capacity limits"):
+        registry.limits("research")
+
+
+def test_profile_requires_context_and_output_limits_together():
+    with pytest.raises(ValueError, match="must be configured together"):
+        ModelProfile(
+            name="incomplete",
+            provider="offline",
+            model_name="deterministic-v1",
+            context_size=32_768,
+        )
+
+
 def test_registry_exposes_and_applies_reasoning_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("OPENAI_API_KEY", "openai-from-env")
     _write_card(tmp_path, "openai_chat", "gpt-4o-mini")

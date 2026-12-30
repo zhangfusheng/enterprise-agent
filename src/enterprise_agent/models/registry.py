@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -26,6 +27,14 @@ _PROTOCOL_VENDORS = {
 }
 
 
+@dataclass(frozen=True)
+class ModelLimits:
+    """Explicit capacity limits used when budgeting model input."""
+
+    context_size: int
+    output_size: int
+
+
 class ModelRegistry:
     def __init__(self, config: ModelConfig, catalog: ModelCatalog | None = None):
         self._profiles = {item.name: item for item in config.profiles}
@@ -42,6 +51,22 @@ class ModelRegistry:
 
     def profile_names(self) -> tuple[str, ...]:
         return tuple(self._profiles)
+
+    def limits(self, model_profile: str) -> ModelLimits:
+        """Return configured capacity limits, failing closed when unavailable."""
+        profile = self.profile(model_profile)
+        if profile.context_size is not None and profile.output_size is not None:
+            return ModelLimits(profile.context_size, profile.output_size)
+        provider = self._providers.get(profile.provider)
+        if provider is None:
+            raise KeyError(f"unknown model provider: {profile.provider}")
+        card = self._card_for(profile, provider)
+        if card is None:
+            raise KeyError(
+                f"model profile {model_profile!r} has no explicit capacity limits "
+                "and no matching model card"
+            )
+        return ModelLimits(card.context_size, card.output_size)
 
     def default_profile_for_role(self, role: str) -> str:
         try:

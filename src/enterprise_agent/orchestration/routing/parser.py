@@ -1,6 +1,7 @@
 import re
 from typing import Any, Protocol
 
+from enterprise_agent.agents.data_query.player_lookup import is_player_lookup_question
 from enterprise_agent.contracts.goals import (
     AcceptanceCriterion,
     ConstraintSet,
@@ -21,6 +22,14 @@ _MISSING_GOAL = "请提供至少一个可执行目标。"
 _CAPABILITY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("web_search", re.compile(r"https?://|网页|搜索|最新|实时|来源", re.IGNORECASE)),
     ("calculate", re.compile(r"计算|均值|平均|增长率|差值|求和", re.IGNORECASE)),
+    (
+        "data_query",
+        re.compile(
+            r"毛流水|充值流水|\bGMV\b|日活|\bDAU\b|新增用户|付费用户|\bARPPU\b|"
+            r"次日留存|留存率|收入是多少|退款|支付笔数|失败支付|登录次数|登录人数|诊断|环比",
+            re.IGNORECASE,
+        ),
+    ),
 )
 _ANALYZE_MATERIAL_PATTERN = re.compile(
     r"(?:分析|统计|检查|识别).{0,8}(?:CSV|数据|日志|附件|资料|文件)|"
@@ -104,7 +113,7 @@ _NEGATION = re.compile(r"(?:不要|别|无需|不需要|禁止).{0,6}$")
 
 
 def _capabilities(text: str) -> list[str]:
-    found: list[str] = []
+    found: list[str] = ["data_query"] if is_player_lookup_question(text) else []
     for name, pattern in _CAPABILITY_RULES:
         if any(
             not _NEGATION.search(text[max(0, match.start() - 8) : match.start()])
@@ -117,7 +126,11 @@ def _capabilities(text: str) -> list[str]:
     # verbs in a self-contained knowledge question remain ordinary reasoning.
     if "web_search" in found and _ANALYZE_EXTERNAL_PATTERN.search(text):
         found.append("analysis")
-    return sorted(found)
+    if "data_query" in found and (
+        _ANALYZE_EXTERNAL_PATTERN.search(text) or _REPORT_PATTERN.search(text)
+    ):
+        found.append("analysis")
+    return sorted(set(found))
 
 
 def _deliverable(text: str) -> Deliverable:

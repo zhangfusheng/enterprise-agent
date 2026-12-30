@@ -17,6 +17,7 @@ class CapabilityDefinition:
 CAPABILITIES: dict[str, CapabilityDefinition] = {
     "analysis": CapabilityDefinition("analysis"),
     "calculate": CapabilityDefinition("calculate"),
+    "data_query": CapabilityDefinition("data_query"),
     "save_report": CapabilityDefinition("save_report"),
     "web_fetch": CapabilityDefinition(
         "web_fetch", requires_external_operation=True, requires_realtime_information=True

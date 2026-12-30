@@ -41,6 +41,7 @@ class TraceRepository:
         self,
         tenant_id: str,
         *,
+        user_id: str | None = None,
         q: str | None = None,
         status: TraceStatus | None = None,
         name: str | None = None,
@@ -55,6 +56,7 @@ class TraceRepository:
             return list_traces(
                 session,
                 tenant_id,
+                user_id=user_id,
                 q=q,
                 status=status,
                 name=name,
@@ -66,9 +68,9 @@ class TraceRepository:
                 cursor=cursor,
             )
 
-    def summary(self, tenant_id: str, trace_id: str) -> TraceSummary | None:
+    def summary(self, tenant_id: str, trace_id: str, *, user_id: str | None = None) -> TraceSummary | None:
         with self.session_factory() as session:
-            return trace_summary(session, tenant_id, trace_id)
+            return trace_summary(session, tenant_id, trace_id, user_id=user_id)
 
     @contextmanager
     def _transaction(self) -> Iterator[Session]:

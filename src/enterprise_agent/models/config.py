@@ -1,6 +1,6 @@
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ProviderConfig(BaseModel):
@@ -36,6 +36,14 @@ class ModelProfile(BaseModel):
     capabilities: set[str] = Field(default_factory=set)
     structured_output: bool = True
     tool_calling: bool = True
+    context_size: int | None = Field(default=None, gt=0)
+    output_size: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def explicit_limits_are_complete(self) -> "ModelProfile":
+        if (self.context_size is None) != (self.output_size is None):
+            raise ValueError("context_size and output_size must be configured together")
+        return self
 
 
 class RoleBinding(BaseModel):

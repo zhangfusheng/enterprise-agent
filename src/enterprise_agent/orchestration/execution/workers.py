@@ -3,6 +3,8 @@ from typing import Protocol
 
 from enterprise_agent.agents.analysis.definition import AnalysisAgent
 from enterprise_agent.agents.analysis.schemas import AnalysisRequest, ResearchEvidenceBundle
+from enterprise_agent.agents.data_query.definition import DataQueryAgent
+from enterprise_agent.agents.data_query.schemas import DataQueryRequest
 from enterprise_agent.agents.delegation.service import DelegationService
 from enterprise_agent.agents.research.definition import ResearchAgent
 from enterprise_agent.agents.research.schemas import ResearchEvidence, ResearchRequest
@@ -11,6 +13,7 @@ from enterprise_agent.contracts.plans import TaskSpec
 from enterprise_agent.contracts.results import AgentResult, ResultStatus
 from enterprise_agent.runtime.budgets import BudgetLedger
 from enterprise_agent.runtime.cancellation import CancellationToken
+from enterprise_agent.semantic_query.schemas import DiagnosisReport, FactResult, QueryResult
 from enterprise_agent.tools.gateway import ToolGateway
 
 
@@ -143,6 +146,32 @@ class ResearchWorker:
         )
 
 
+class DataQueryWorker:
+    role = "data_query"
+
+    def __init__(self, agent: DataQueryAgent):
+        self._agent = agent
+
+    @property
+    def bound_agents(self) -> tuple[DataQueryAgent, ...]:
+        return (self._agent,)
+
+    def execute(
+        self,
+        task: TaskSpec,
+        context: ExecutionContext,
+        results: Mapping[str, AgentResult],
+        *,
+        delegate: bool,
+        agent_count: int,
+    ) -> AgentResult:
+        del results, delegate, agent_count
+        return self._agent.run(
+            DataQueryRequest(question=task.task_description),
+            _role_context(context, self.role, task.task_id),
+        )
+
+
 class AnalysisWorker:
     role = "analysis"
 
@@ -167,6 +196,9 @@ class AnalysisWorker:
         agent_count: int,
     ) -> AgentResult:
         research_evidence = _research_bundle(task, results)
+        query_evidence = _query_result(task, results)
+        diagnosis = _diagnosis_report(task, results)
+        fact_evidence = _fact_result(task, results)
         evidence = research_evidence.sources if research_evidence is not None else _evidence(task, results)
         scoped = _role_context(context, self.role, task.task_id)
         if delegate:
@@ -176,12 +208,18 @@ class AnalysisWorker:
                 evidence,
                 agent_count,
                 research_evidence=research_evidence,
+                query_evidence=query_evidence,
+                diagnosis=diagnosis,
+                fact_evidence=fact_evidence,
             )
         return self._agent.run(
             AnalysisRequest(
                 objective=task.task_description,
                 evidence=evidence,
                 research_evidence=research_evidence,
+                query_evidence=query_evidence,
+                diagnosis=diagnosis,
+                fact_evidence=fact_evidence,
             ),
             scoped,
         )
@@ -194,6 +232,48 @@ def _role_context(context: ExecutionContext, role: str, task_id: str) -> Executi
             "metadata": {**context.metadata, "role": role, "task_id": task_id},
         }
     )
+
+
+def _diagnosis_report(task: TaskSpec, results: Mapping[str, AgentResult]) -> DiagnosisReport | None:
+    raw = _structured(task, results, "diagnosis")
+    if raw is None:
+        return None
+    return DiagnosisReport.model_validate(raw)
+
+
+def _fact_result(task: TaskSpec, results: Mapping[str, AgentResult]) -> FactResult | None:
+    raw = _structured(task, results, "fact_result")
+    if raw is None:
+        return None
+    return FactResult.model_validate(raw)
+
+
+def _structured(
+    task: TaskSpec,
+    results: Mapping[str, AgentResult],
+    key: str,
+) -> object | None:
+    for dependency in task.depends_on:
+        result = results.get(dependency)
+        if result is None:
+            continue
+        raw = result.structured_data.get(key)
+        if raw is not None:
+            return raw
+    return None
+
+
+def _query_result(task: TaskSpec, results: Mapping[str, AgentResult]) -> QueryResult | None:
+    """Read a query result from a dependency. It is not research evidence."""
+    for dependency in task.depends_on:
+        result = results.get(dependency)
+        if result is None:
+            continue
+        raw = result.structured_data.get("query_result")
+        if raw is None:
+            continue
+        return QueryResult.model_validate(raw)
+    return None
 
 
 def _evidence(task: TaskSpec, results: Mapping[str, AgentResult]) -> list[dict]:

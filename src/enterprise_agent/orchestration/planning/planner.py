@@ -13,7 +13,11 @@ _RESEARCH_OUTPUT = "带来源的 Research AgentResult"
 _RESEARCH_ACCEPTANCE = ("至少返回来源或明确说明搜索不可用",)
 _ANALYSIS_LEAD = "基于研究结果分析并交付："
 _ANALYSIS_OUTPUT = "带结论和来源的 Markdown 报告"
+_QUERY_LEAD = "查询业务指标并只返回查询结果："
+_QUERY_OUTPUT = "QueryResult"
+_QUERY_ACCEPTANCE = ("返回语义查询结果，不要自行计算指标",)
 _RESULT_PREFIX = "result:"
+_RESEARCH_CAPABILITIES = frozenset({"web_search", "web_fetch", "workspace_read"})
 
 
 class PlanningError(ValueError):
@@ -142,6 +146,57 @@ class PipelineStrategy:
         return [step.materialize(request) for step in self._blueprints]
 
 
+class _MultiEvidenceStrategy:
+    """Research, data query, or both, then analysis of those results."""
+
+    route = RouteKind.MULTI
+
+    def build(self, request: PlanRequest) -> list[TaskSpec]:
+        capabilities = {
+            capability for goal in request.spec.goals for capability in goal.required_capabilities
+        }
+        needs_query = "data_query" in capabilities
+        needs_research = bool(capabilities & _RESEARCH_CAPABILITIES) or not needs_query
+        steps: list[TaskBlueprint] = []
+        evidence: list[str] = []
+        if needs_research:
+            steps.append(
+                TaskBlueprint(
+                    task_id="task_research",
+                    task_key="research",
+                    role="research",
+                    lead=_RESEARCH_LEAD,
+                    expected_output=_RESEARCH_OUTPUT,
+                    acceptance_criteria=_RESEARCH_ACCEPTANCE,
+                )
+            )
+            evidence.append("task_research")
+        if needs_query:
+            steps.append(
+                TaskBlueprint(
+                    task_id="task_data_query",
+                    task_key="data_query",
+                    role="data_query",
+                    lead=_QUERY_LEAD,
+                    expected_output=_QUERY_OUTPUT,
+                    acceptance_criteria=_QUERY_ACCEPTANCE,
+                )
+            )
+            evidence.append("task_data_query")
+        steps.append(
+            TaskBlueprint(
+                task_id="task_analysis",
+                task_key="analysis",
+                role="analysis",
+                lead=_ANALYSIS_LEAD,
+                expected_output=_ANALYSIS_OUTPUT,
+                inputs=tuple(f"{_RESULT_PREFIX}{task_id}" for task_id in evidence),
+                depends_on=tuple(evidence),
+            )
+        )
+        return [step.materialize(request) for step in steps]
+
+
 def _builtin_strategies() -> tuple[PlanStrategy, ...]:
     return (
         PipelineStrategy(
@@ -156,28 +211,7 @@ def _builtin_strategies() -> tuple[PlanStrategy, ...]:
                 ),
             ),
         ),
-        PipelineStrategy(
-            RouteKind.MULTI,
-            (
-                TaskBlueprint(
-                    task_id="task_research",
-                    task_key="research",
-                    role="research",
-                    lead=_RESEARCH_LEAD,
-                    expected_output=_RESEARCH_OUTPUT,
-                    acceptance_criteria=_RESEARCH_ACCEPTANCE,
-                ),
-                TaskBlueprint(
-                    task_id="task_analysis",
-                    task_key="analysis",
-                    role="analysis",
-                    lead=_ANALYSIS_LEAD,
-                    expected_output=_ANALYSIS_OUTPUT,
-                    inputs=("result:task_research",),
-                    depends_on=("task_research",),
-                ),
-            ),
-        ),
+        _MultiEvidenceStrategy(),
     )
 
 
@@ -243,9 +277,7 @@ def carry_attempts(plan: GlobalPlan, previous: GlobalPlan | None) -> GlobalPlan:
     prior = {task.task_id: task.attempts for task in previous.tasks}
     tasks = [
         task.model_copy(
-            update={
-                "attempts": prior.get(matches.get(task.task_id, task.task_id), task.attempts)
-            }
+            update={"attempts": prior.get(matches.get(task.task_id, task.task_id), task.attempts)}
         )
         for task in plan.tasks
     ]

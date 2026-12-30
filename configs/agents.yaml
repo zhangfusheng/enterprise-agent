@@ -12,6 +12,10 @@ roles:
     capabilities: [analysis, calculate, save_report]
     tools: [calculate, save_report]
     can_delegate_to: []
+  data_query:
+    capabilities: [data_query]
+    tools: [semantic_query, explore_facts, diagnose, lookup_player]
+    can_delegate_to: [analysis]
   subagent:
     capabilities: [analysis, calculate]
     tools: [calculate]

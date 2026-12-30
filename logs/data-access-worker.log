@@ -1,0 +1,2 @@
+2026-12-09 22:43:16,728 INFO enterprise_agent.orchestration node=parse_route model_version=qwen3.8-max prompt_version=goal-parser-v5 run_id=run_a0d5ca7604e747bcbceb parser=llm compiler_version=goal-compiler-v1 attempts=1 fallback_reason=none goal_ids=goal_1 input_chars=25
+2026-12-09 22:43:17,044 INFO enterprise_agent.orchestration node=metrics model_version=none prompt_version=none run_id=run_a0d5ca7604e747bcbceb model_calls=1 structured_output_failures=0 fallbacks=0 retries=0 input_tokens=494 output_tokens=94 latency_ms=5743 cost_usd=none

@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import {
   Activity,
   ArrowUpRight,
@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { getSessions, getTraces } from "./api";
+import { type Account, getIdentity, getSessions, getTraces } from "./api";
 import { ErrorState, Loading, Status } from "./components";
 import { dateTime, duration, runLabels } from "./trace";
 import { TraceDetail } from "./TraceDetail";
@@ -32,12 +32,18 @@ export function App() {
   );
   const params = new URLSearchParams(search);
   const tenant =
-    params.get("tenant") || import.meta.env.VITE_TRACE_TENANT || "local-tenant";
+    params.get("tenant") || import.meta.env.VITE_TRACE_TENANT || "tenant_a";
+  const user = params.get("user") || "local-user";
+  const account = useMemo(() => ({ tenantId: tenant, userId: user }), [tenant, user]);
   const runId = params.get("run_id");
   const view = params.get("view") || "traces";
   const [tenantOpen, setTenantOpen] = useState(false);
+  const identity = useQuery({
+    queryKey: ["identity", account],
+    queryFn: ({ signal }) => getIdentity(account, signal),
+  });
   return (
-    <div className="app-shell">
+    <div className="app-shell" key={JSON.stringify(account)}>
       <aside className="sidebar">
         <button
           className="brand"
@@ -68,7 +74,7 @@ export function App() {
           <MessageSquarePlus size={17} />
           <span>新聊天</span>
         </button>
-        <RecentSessions tenant={tenant} activeSessionId={params.get("session_id")} />
+        <RecentSessions account={account} activeSessionId={params.get("session_id")} />
         <button
           className={`nav-item ${view === "runs" || view === "run" ? "active" : ""}`}
           onClick={() => navigate({ view: "runs", run_id: null })}
@@ -143,7 +149,7 @@ export function App() {
             onClick={() => setTenantOpen(!tenantOpen)}
           >
             <span className="small-dot" />
-            <span>{tenant}</span>
+            <span>{tenant} / {user}</span>
             <ChevronRight size={12} />
           </button>
         </header>
@@ -154,9 +160,13 @@ export function App() {
               event.preventDefault();
               const form = new FormData(event.currentTarget);
               const value = String(form.get("tenant")).trim();
-              if (value) {
+              const selectedUser = String(form.get("user")).trim();
+              if (value && selectedUser) {
                 navigate({
                   tenant: value,
+                  user: selectedUser,
+                  session_id: null,
+                  view: "new",
                   run_id: null,
                   trace_id: null,
                   span_id: null,
@@ -167,16 +177,35 @@ export function App() {
             }}
           >
             <div>
-              <strong>开发租户</strong>
-              <p>使用项目现有的开发身份请求头。</p>
+              <strong>查询账号</strong>
+              {identity.isPending ? <p>正在读取账号权限…</p> : identity.isError ? (
+                <p role="alert">账号权限读取失败，请刷新重试。</p>
+              ) : (
+                <>
+                  <p>当前用户：{identity.data.user_id} · 租户：{identity.data.tenant_id}</p>
+                  <p>数据查询：{identity.data.data_query.enabled
+                    ? identity.data.data_query.authorized_game_ids.join("、")
+                    : "未授权"}</p>
+                </>
+              )}
             </div>
-            <input
+            <label>租户 ID
+              <input
               aria-label="租户 ID"
               name="tenant"
               defaultValue={tenant}
               required
               maxLength={128}
-            />
+              />
+            </label>
+            <label>
+              运营账号
+              <select name="user" defaultValue={user}>
+                {Array.from(new Set(["local-user", "ops_admin", "ops_game_a", "ops_no_access", user])).map((id) => (
+                  <option value={id} key={id}>{id}</option>
+                ))}
+              </select>
+            </label>
             <button className="button primary" type="submit">
               <Check size={14} />
               切换
@@ -192,26 +221,26 @@ export function App() {
           </form>
         )}
         {view === "new" ? (
-          <NewRunPage tenant={tenant} />
+          <NewRunPage account={account} />
         ) : view === "sessions" ? (
-          <SessionsPage tenant={tenant} params={params} />
+          <SessionsPage account={account} params={params} />
         ) : view === "runs" ? (
-          <RunsPage tenant={tenant} params={params} />
+          <RunsPage account={account} params={params} />
         ) : view === "run" && runId ? (
           <RunDetailPage
-            tenant={tenant}
+            account={account}
             runId={runId}
             sessionId={params.get("session_id") || undefined}
           />
         ) : runId ? (
           <TraceDetail
-            key={`${tenant}:${runId}`}
+            key={runId}
             runId={runId}
-            tenant={tenant}
+            account={account}
             params={params}
           />
         ) : (
-          <Explorer key={tenant} tenant={tenant} params={params} />
+          <Explorer account={account} params={params} />
         )}
         <footer className="footer">
           <span>
@@ -226,15 +255,15 @@ export function App() {
 }
 
 function RecentSessions({
-  tenant,
+  account,
   activeSessionId,
 }: {
-  tenant: string;
+  account: Account;
   activeSessionId: string | null;
 }) {
   const query = useQuery({
-    queryKey: ["sessions", tenant],
-    queryFn: ({ signal }) => getSessions(tenant, signal),
+    queryKey: ["sessions", account],
+    queryFn: ({ signal }) => getSessions(account, signal),
     refetchInterval: 10000,
   });
   const sessions = query.data?.items.slice(0, 8) || [];
@@ -266,17 +295,17 @@ function RecentSessions({
 }
 
 function Explorer({
-  tenant,
+  account,
   params,
 }: {
-  tenant: string;
+  account: Account;
   params: URLSearchParams;
 }) {
   const [live, setLive] = useState(true);
   const history = cursorTrail();
   const query = useQuery({
-    queryKey: ["traces", tenant, params.toString()],
-    queryFn: ({ signal }) => getTraces(params, tenant, signal),
+    queryKey: ["traces", account, params.toString()],
+    queryFn: ({ signal }) => getTraces(params, account, signal),
     refetchInterval: live && !params.get("cursor") ? 10000 : false,
     refetchOnWindowFocus: live,
   });

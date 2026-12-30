@@ -8,8 +8,10 @@ are created per run through ``Container.open_gateway`` and installed by
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -17,15 +19,18 @@ from typing import Any
 import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy.exc import OperationalError
 
 from enterprise_agent.agents.analysis.definition import AnalysisAgent
 from enterprise_agent.agents.answer.definition import PROMPT_VERSION as ANSWER_PROMPT_VERSION
 from enterprise_agent.agents.answer.definition import AnswerAgent
+from enterprise_agent.agents.data_query.definition import DataQueryAgent
+from enterprise_agent.agents.data_query.propose import HarnessQueryProposer
 from enterprise_agent.agents.delegation.service import DelegationService
 from enterprise_agent.agents.factory import AgentFactory
 from enterprise_agent.agents.harness.deepagents import WORKER_PROMPT_VERSION, DeepAgentsHarness
 from enterprise_agent.agents.harness.registry import HarnessRoleRegistry
-from enterprise_agent.agents.harness.roles import ANALYSIS, ANSWER, RESEARCH
+from enterprise_agent.agents.harness.roles import ANALYSIS, ANSWER, DATA_QUERY, RESEARCH
 from enterprise_agent.agents.research.definition import ResearchAgent
 from enterprise_agent.agents.research.planning import (
     PLAN_PROMPT_VERSION as RESEARCH_PLAN_PROMPT_VERSION,
@@ -36,6 +41,22 @@ from enterprise_agent.agents.research.planning import (
     StructuredPlanCompletion,
 )
 from enterprise_agent.agents.research.tools import ResearchLoopPolicy
+from enterprise_agent.application.conversation import (
+    ConservativeTokenCounter,
+    ContextBudgetPolicy,
+    ConversationContextBuilder,
+    TokenCounter,
+)
+from enterprise_agent.application.conversation.summarizer import (
+    ConversationSummarizer,
+    RegistrySummaryCompletion,
+    StructuredConversationSummarizer,
+)
+from enterprise_agent.application.conversation.summary_planner import SummaryBudgetPolicy
+from enterprise_agent.application.conversation.summary_updater import (
+    ConversationSummaryUpdater,
+    SummaryUpdateResult,
+)
 from enterprise_agent.application.research import ResearchApplication
 from enterprise_agent.contracts.context import ExecutionContext
 from enterprise_agent.governance.authorization import AuthorizationPolicy, RolePolicy
@@ -45,7 +66,14 @@ from enterprise_agent.infrastructure.cache.research import build_research_cache
 from enterprise_agent.infrastructure.checkpoints.store import CheckpointFactory
 from enterprise_agent.infrastructure.database.migrations import create_all
 from enterprise_agent.infrastructure.database.session import build_engine, session_factory
+from enterprise_agent.infrastructure.observability.metrics import (
+    record_conversation_summary_update,
+)
 from enterprise_agent.infrastructure.repositories.artifacts import ArtifactRepository
+from enterprise_agent.infrastructure.repositories.conversation_summaries import (
+    ConversationSummaryConflict,
+    ConversationSummaryRepository,
+)
 from enterprise_agent.infrastructure.repositories.operations import OperationRepository
 from enterprise_agent.infrastructure.repositories.runs import RunRepository
 from enterprise_agent.infrastructure.repositories.traces import TraceRepository
@@ -56,6 +84,7 @@ from enterprise_agent.models.registry import ModelRegistry
 from enterprise_agent.models.validation import validate_profile_cards
 from enterprise_agent.orchestration.execution.workers import (
     AnalysisWorker,
+    DataQueryWorker,
     ResearchWorker,
     WorkerRegistry,
 )
@@ -70,6 +99,12 @@ from enterprise_agent.tools.contracts import ToolSpec
 from enterprise_agent.tools.gateway import ToolGateway
 from enterprise_agent.tools.registry import ToolRegistry
 from enterprise_agent.tools.save_report import ReportStore
+from enterprise_agent.tools.semantic_query import (
+    diagnose,
+    explore_facts,
+    lookup_player,
+    semantic_query,
+)
 from enterprise_agent.tools.web.fetch import WebFetcher
 from enterprise_agent.tools.web.provider import (
     ProviderRegistry,
@@ -86,10 +121,19 @@ from .settings import Settings, get_settings
 _SCOPE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _WEB_TOOL_TIMEOUT_SECONDS = 20.0
 _WEB_FETCH_TOOL_TIMEOUT_SECONDS = 40.0
+logger = logging.getLogger(__name__)
 
 
 class BootstrapError(RuntimeError):
     """Startup wiring failed closed before the process accepted work."""
+
+
+def _summary_failure_reason(exc: Exception) -> str:
+    if isinstance(exc, ConversationSummaryConflict):
+        return "conflict"
+    if isinstance(exc, OperationalError):
+        return "database"
+    return "transport"
 
 
 class _RoleSpec(BaseModel):
@@ -128,6 +172,8 @@ class Container:
         *,
         initialize_db: bool | None = None,
         config_root: Path | None = None,
+        conversation_token_counter: TokenCounter | None = None,
+        conversation_summarizer: ConversationSummarizer | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.settings.validate_startup()
@@ -145,6 +191,66 @@ class Container:
         self.catalog = ModelCatalog(root / "model")
         _assert_model_cards(self.model_config, self.catalog, root / "models.yaml")
         self.models = ModelRegistry(self.model_config, self.catalog)
+        summary_profile = self.settings.conversation_summary_model_profile.strip()
+        if self.settings.conversation_summary_enabled:
+            try:
+                self.models.limits(summary_profile)
+            except KeyError as exc:
+                raise BootstrapError(
+                    f"rolling summary model profile is not explicitly usable: {summary_profile!r}"
+                ) from exc
+        self.conversation_token_counter: TokenCounter = (
+            conversation_token_counter
+            if conversation_token_counter is not None
+            else ConservativeTokenCounter()
+        )
+        self.conversation_summaries = ConversationSummaryRepository(self.sessions)
+        self.conversation_summary_updater: ConversationSummaryUpdater | None = None
+        if self.settings.conversation_summary_enabled:
+            summarizer = conversation_summarizer or StructuredConversationSummarizer(
+                RegistrySummaryCompletion(self.models),
+                self.conversation_token_counter,
+            )
+            self.conversation_summary_updater = ConversationSummaryUpdater(
+                self.runs,
+                self.conversation_summaries,
+                self.models,
+                summarizer,
+                self.conversation_token_counter,
+                budget_policy=SummaryBudgetPolicy(
+                    output_reserve=self.settings.conversation_summary_output_reserve_tokens,
+                    safety_margin_ratio=self.settings.conversation_summary_safety_margin_ratio,
+                    minimum_safety_margin=(
+                        self.settings.conversation_summary_minimum_safety_margin_tokens
+                    ),
+                    request_overhead_tokens=(
+                        self.settings.conversation_summary_request_overhead_tokens
+                    ),
+                ),
+                candidate_message_limit=(
+                    self.settings.conversation_summary_candidate_message_limit
+                ),
+                recent_turns_to_keep=(
+                    self.settings.conversation_summary_recent_turns_to_keep
+                ),
+            )
+        self.conversation_context = ConversationContextBuilder(
+            self.runs,
+            self.models,
+            self.conversation_token_counter,
+            policy=ContextBudgetPolicy(
+                output_reserve=self.settings.conversation_output_reserve_tokens,
+                safety_margin_ratio=self.settings.conversation_safety_margin_ratio,
+                minimum_safety_margin=self.settings.conversation_minimum_safety_margin_tokens,
+                history_budget_ratio=self.settings.conversation_history_budget_ratio,
+            ),
+            candidate_message_limit=self.settings.conversation_candidate_message_limit,
+            summary_repository=(
+                self.conversation_summaries
+                if self.settings.conversation_summary_enabled
+                else None
+            ),
+        )
         self.policy, self.policy_version = _load_policy(root / "agents.yaml")
         self.orchestration_version = _orchestration_version(root / "orchestration.yaml")
         self.report_store = ReportStore(self.settings.artifact_root)
@@ -195,6 +301,10 @@ class Container:
             gateway=self.tool_gateway,
         )
         self.answer = AnswerAgent(self.harness)
+        self.data_query = DataQueryAgent(
+            proposer=HarnessQueryProposer(self.harness),
+            player_database_path=self.settings.player_database_path,
+        )
         self.delegation = DelegationService(
             DelegationGuard(
                 self.policy,
@@ -205,6 +315,7 @@ class Container:
         )
         self.workers = WorkerRegistry([
             ResearchWorker(self.research),
+            DataQueryWorker(self.data_query),
             AnalysisWorker(self.analysis, self.delegation),
         ])
         missing = sorted(self.workers.roles() - self.harness.roles.roles())
@@ -215,6 +326,7 @@ class Container:
             self.research,
             self.analysis,
             self.delegation,
+            self.data_query,
         )
 
     def open_gateway(
@@ -230,6 +342,112 @@ class Container:
             {},
             operations=self.operations,
         )
+
+    def update_conversation_summary(self, run_id: str) -> SummaryUpdateResult | None:
+        """Best-effort summary update that never changes the committed run outcome."""
+        updater = self.conversation_summary_updater
+        if updater is None:
+            return None
+        started = time.perf_counter()
+        try:
+            row = self.runs.get_run_unscoped(run_id)
+            if row.status != "SUCCEEDED":
+                return None
+            session_id = self.runs.session_id_for_run(row.tenant_id, row.user_id, run_id)
+        except Exception:
+            latency_ms = int((time.perf_counter() - started) * 1_000)
+            record_conversation_summary_update(
+                outcome="failed",
+                failure_reason="lookup",
+                attempts=0,
+                latency_ms=latency_ms,
+            )
+            logger.error(
+                "conversation summary lookup failed without affecting run run_id=%s latency_ms=%s",
+                run_id,
+                latency_ms,
+            )
+            return None
+        attempts = self.settings.conversation_summary_max_attempts
+        for attempt in range(1, attempts + 1):
+            try:
+                result = updater.update(
+                    tenant_id=row.tenant_id,
+                    user_id=row.user_id,
+                    session_id=session_id,
+                    model_profile=self.settings.conversation_summary_model_profile.strip(),
+                )
+                latency_ms = int((time.perf_counter() - started) * 1_000)
+                record_conversation_summary_update(
+                    outcome=result.action,
+                    failure_reason=result.failure_reason,
+                    attempts=attempt,
+                    latency_ms=latency_ms,
+                )
+                snapshot = result.snapshot
+                logger.info(
+                    "conversation summary update completed run_id=%s action=%s attempts=%s "
+                    "latency_ms=%s previous_version=%s summary_version=%s watermark=%s "
+                    "source_messages=%s candidates=%s failure_reason=%s",
+                    run_id,
+                    result.action,
+                    attempt,
+                    latency_ms,
+                    result.previous_version,
+                    snapshot.version if snapshot is not None else None,
+                    snapshot.covered_through_sequence if snapshot is not None else None,
+                    snapshot.source_message_count if snapshot is not None else None,
+                    result.candidate_message_count,
+                    result.failure_reason,
+                )
+                return result
+            except (
+                ConversationSummaryConflict,
+                TimeoutError,
+                ConnectionError,
+                httpx.TransportError,
+                OperationalError,
+            ) as exc:
+                if attempt < attempts:
+                    logger.warning(
+                        "retrying conversation summary update run_id=%s attempt=%s/%s error_type=%s",
+                        run_id,
+                        attempt,
+                        attempts,
+                        type(exc).__name__,
+                    )
+                    continue
+                logger.error(
+                    "conversation summary update exhausted retries run_id=%s attempts=%s error_type=%s",
+                    run_id,
+                    attempts,
+                    type(exc).__name__,
+                )
+                record_conversation_summary_update(
+                    outcome="failed",
+                    failure_reason=_summary_failure_reason(exc),
+                    attempts=attempt,
+                    latency_ms=int((time.perf_counter() - started) * 1_000),
+                )
+                return None
+            except Exception as exc:
+                latency_ms = int((time.perf_counter() - started) * 1_000)
+                record_conversation_summary_update(
+                    outcome="failed",
+                    failure_reason="unexpected",
+                    attempts=attempt,
+                    latency_ms=latency_ms,
+                )
+                logger.error(
+                    "conversation summary update failed without affecting run run_id=%s "
+                    "attempts=%s latency_ms=%s error_type=%s",
+                    run_id,
+                    attempt,
+                    latency_ms,
+                    type(exc).__name__,
+                )
+                return None
+        return None
 
     def close(self) -> None:
         self.web_fetcher.close()
@@ -362,6 +580,31 @@ class Container:
         registry.register(
             ToolSpec(name="calculate", description="Deterministic calculation"),
             calculate,
+        )
+        registry.register(
+            ToolSpec(
+                name="semantic_query",
+                description="Run one catalog query from a model candidate",
+            ),
+            semantic_query,
+        )
+        registry.register(
+            ToolSpec(name="lookup_player", description="Read a player profile within account grants"),
+            lookup_player,
+        )
+        registry.register(
+            ToolSpec(
+                name="explore_facts",
+                description="Aggregate an allowlisted game-operations entity",
+            ),
+            explore_facts,
+        )
+        registry.register(
+            ToolSpec(
+                name="diagnose",
+                description="Compare a catalog metric with the previous window",
+            ),
+            diagnose,
         )
         registry.register(
             ToolSpec(
@@ -589,7 +832,7 @@ def _assert_runtime_contract(
 
 def _harness_roles() -> HarnessRoleRegistry:
     """Workers this process executes. Add a role here when adding its worker."""
-    return HarnessRoleRegistry((ANSWER, RESEARCH, ANALYSIS))
+    return HarnessRoleRegistry((ANSWER, RESEARCH, ANALYSIS, DATA_QUERY))
 
 
 def _scope_id(label: str, value: str) -> str:

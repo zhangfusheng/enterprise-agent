@@ -29,6 +29,7 @@ class ToolGateway:
         raise_if_lease_lost()
         self.cancellation.raise_if_cancelled()
         self.budget.check_runtime()
+        print("")
         registered = self.registry.get(request.name)
         if request.name not in context.allowed_tools:
             raise ToolDenied(f"tool {request.name} is not in the execution scope")

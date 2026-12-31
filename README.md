@@ -72,3 +72,5 @@ grants:
 ```
 
 `GET /api/v1/me` 返回当前身份和数据查询范围。更新代码后重启 API 和 Worker，后续授权文件调整会在下一次查询时生效。当前 VM 使用开发身份头，任何能访问服务的调用方都可选择账号。玩家档案查询读取持久化库，原有收入、日活和充值等运营指标继续使用内置样例数据。
+
+Staging deployment is managed by the CD workflow.

@@ -17,4 +17,5 @@ console/trace-ui/dist/
 console/trace-ui/.env.local
 console/trace-ui/test-results/
 console/trace-ui/playwright-report/
+.secrets
 

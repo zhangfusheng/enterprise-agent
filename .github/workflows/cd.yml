@@ -46,3 +46,36 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging_key
+          chmod 600 ~/.ssh/staging_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Upload deploy files
+        env:
+          HOST: ${{ secrets.STAGING_HOST }}
+          USER: ${{ secrets.STAGING_USER }}
+        run: |
+          SSH="ssh -i $HOME/.ssh/staging_key -o IdentitiesOnly=yes"
+          $SSH "$USER@$HOST" "mkdir -p /opt/ea-staging"
+          scp -i "$HOME/.ssh/staging_key" -o IdentitiesOnly=yes \
+            deploy/compose.staging.yaml deploy/smoke_test.sh deploy/deploy_staging.sh \
+            "$USER@$HOST:/opt/ea-staging/"
+      - name: Deploy and smoke test
+        env:
+          HOST: ${{ secrets.STAGING_HOST }}
+          USER: ${{ secrets.STAGING_USER }}
+          EA_IMAGE: ${{ needs.publish.outputs.image }}
+        run: |
+          ssh -i "$HOME/.ssh/staging_key" -o IdentitiesOnly=yes "$USER@$HOST" \
+            "EA_IMAGE='$EA_IMAGE' bash /opt/ea-staging/deploy_staging.sh"

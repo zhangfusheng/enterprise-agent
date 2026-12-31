@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from nl2sql import (  # noqa: E402
+from nl2sql import (
     DatabaseSchema,
     MysqlClient,
     MysqlConfig,

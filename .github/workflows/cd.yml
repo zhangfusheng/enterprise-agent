@@ -14,6 +14,30 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
+  frontend:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: console/trace-ui
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/trace-ui/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Upload dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: staging-dist
+          path: console/trace-ui/dist
+          if-no-files-found: error
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -47,11 +71,15 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
   deploy:
-    needs: publish
+    needs: [publish, frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: staging-dist
+          path: staging-dist
       - name: Configure SSH
         env:
           SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
@@ -67,10 +95,12 @@ jobs:
           USER: ${{ secrets.STAGING_USER }}
         run: |
           SSH="ssh -i $HOME/.ssh/staging_key -o IdentitiesOnly=yes"
-          $SSH "$USER@$HOST" "mkdir -p /opt/ea-staging"
-          scp -i "$HOME/.ssh/staging_key" -o IdentitiesOnly=yes \
-            deploy/compose.staging.yaml deploy/smoke_test.sh deploy/deploy_staging.sh \
-            "$USER@$HOST:/opt/ea-staging/"
+          SCP="scp -i $HOME/.ssh/staging_key -o IdentitiesOnly=yes"
+          $SSH "$USER@$HOST" "mkdir -p /opt/ea-staging && rm -rf /opt/ea-staging/dist.next"
+          $SCP deploy/compose.staging.yaml deploy/smoke_test.sh deploy/deploy_staging.sh \
+            deploy/nginx.staging.conf "$USER@$HOST:/opt/ea-staging/"
+          $SCP -r staging-dist "$USER@$HOST:/opt/ea-staging/dist.next"
+          $SSH "$USER@$HOST" "rm -rf /opt/ea-staging/dist && mv /opt/ea-staging/dist.next /opt/ea-staging/dist"
       - name: Deploy and smoke test
         env:
           HOST: ${{ secrets.STAGING_HOST }}
